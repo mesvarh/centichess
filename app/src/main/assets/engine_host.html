@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8" />
+    <title>Centichess Stockfish Host</title>
+</head>
+<body>
+<script>
+(function() {
+    const ENGINE_PATHS = {
+        'stockfish-17-lite': (typeof SharedArrayBuffer !== 'undefined' && window.crossOriginIsolated)
+            ? './stockfish/stockfish-17-lite.js'
+            : './stockfish/stockfish-17-lite-single.js',
+        'stockfish-16-nnue': (typeof SharedArrayBuffer !== 'undefined' && window.crossOriginIsolated)
+            ? './stockfish/stockfish-nnue-16.js'
+            : './stockfish/fallback-stockfish.js',
+        'stockfish-16-lite': './stockfish/fallback-stockfish.js',
+        'stockfish-11': './stockfish/stockfish-11.js'
+    };
+
+    const workers = new Map();
+
+    function notifyAndroid(type, slotId, payload) {
+        if (window.AndroidEngineBridge && typeof window.AndroidEngineBridge.onEngineMessage === 'function') {
+            window.AndroidEngineBridge.onEngineMessage(JSON.stringify({
+                type: type,
+                slotId: slotId,
+                payload: payload || ''
+            }));
+        }
+    }
+
+    window.createEngineWorker = function(slotId, engineType) {
+        window.terminateEngineWorker(slotId);
+        const path = ENGINE_PATHS[engineType] || ENGINE_PATHS['stockfish-17-lite'];
+        try {
+            const worker = new Worker(path);
+            worker.onmessage = function(event) {
+                notifyAndroid('uci', slotId, String(event.data));
+            };
+            worker.onerror = function(err) {
+                notifyAndroid('error', slotId, (err && err.message) ? err.message : 'Worker error');
+            };
+            workers.set(slotId, worker);
+            worker.postMessage('uci');
+            worker.postMessage('setoption name MultiPV value 3');
+            notifyAndroid('ready', slotId, path);
+        } catch (e) {
+            notifyAndroid('error', slotId, e ? e.toString() : 'Worker creation failed');
+        }
+    };
+
+    window.postUciCommand = function(slotId, command) {
+        const worker = workers.get(slotId);
+        if (!worker) {
+            notifyAndroid('error', slotId, 'No worker for slot');
+            return;
+        }
+        try {
+            worker.postMessage(command);
+        } catch (e) {
+            notifyAndroid('error', slotId, e ? e.toString() : 'postMessage failed');
+        }
+    };
+
+    window.terminateEngineWorker = function(slotId) {
+        const worker = workers.get(slotId);
+        if (worker) {
+            try {
+                worker.postMessage('stop');
+                worker.terminate();
+            } catch (e) {}
+            workers.delete(slotId);
+        }
+    };
+
+    window.addEventListener('unhandledrejection', function(event) {
+        if (event && event.reason && String(event.reason).toLowerCase().includes('stockfish')) {
+            event.preventDefault();
+        }
+    });
+
+    notifyAndroid('hostReady', 'host', (typeof SharedArrayBuffer !== 'undefined' && window.crossOriginIsolated) ? 'sab' : 'single');
+})();
+</script>
+</body>
+</html>

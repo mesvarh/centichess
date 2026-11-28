@@ -1,0 +1,8 @@
+{
+  "name": "Centichess",
+  "description": "Free open-source chess game analyzer with Stockfish engine evaluation, move classification, evaluation graphs, Chess.com/Lichess/PGN import, and customizable board themes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

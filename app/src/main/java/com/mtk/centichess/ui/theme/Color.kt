@@ -1,0 +1,37 @@
+package com.mtk.centichess.ui.theme
+
+import androidx.compose.ui.graphics.Color
+
+object CentichessColors {
+    val BgPrimary = Color(0xFF121212)
+    val BgSecondary = Color(0xFF1F1F1F)
+    val BgAccentGrid = Color(0x8A181818)
+    val SidebarBase = Color(0xFF2D2D2D)
+    val SidebarInnerBase = Color(0xFF3A3A3A)
+    val TurnBg = Color(0xFF363636)
+    val SurfaceDark1 = Color(0xFF2E2E2E)
+    val SurfaceDark2 = Color(0xFF424242)
+    val InputBg = Color(0xFF292929)
+    val StatsLabel = Color(0xFFACACAC)
+    val StatsDivider = Color(0xFF555555)
+    val TextPrimary = Color(0xFFFFFFFF)
+    val TextSecondary = Color(0xFFAAAAAA)
+    val TextMuted = Color(0xFF7E7E7E)
+    val LightBtn = Color(0xFF2C689B)
+    val SelectedBlue = Color(0x9F4885BB)
+    val EngineProgress = Color(0xFF3579AF)
+    val AccentCyan = Color(0xFF43A8EF)
+    val LighterCyan = Color(0xFF1BC8FC)
+    val EvalBarBlack = Color(0xFF070707)
+    val EvalBarWhite = Color(0xFFEAEAEA)
+    val BulletColor = Color(0xFFDD9F4D)
+    val BlitzColor = Color(0xFFE2C72B)
+    val RapidColor = Color(0xFF8EBE41)
+    val WinGreen = Color(0xFF8EBE41)
+    val LossRed = Color(0xFFCC5E43)
+    val DrawGray = Color(0xFF818181)
+    val LowTimeRed = Color(0xFFD44242)
+    val BorderSubtle = Color(0x1AFFFFFF)
+    val MoveHighlightYellow = Color(0x80F6F669)
+    val AnalysisOverlayBg = Color(0xD8272727)
+}

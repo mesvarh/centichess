@@ -1,0 +1,32 @@
+<resources>
+    <string name="app_name">Centichess</string>
+    <string name="tab_report">Report</string>
+    <string name="tab_moves">Moves</string>
+    <string name="tab_games">Games</string>
+    <string name="tab_settings">Settings</string>
+    <string name="analyzing_game_title">Analyzing Game</string>
+    <string name="analyzing_game_subtitle">Stockfish is analyzing your game…</string>
+    <string name="select_move_prompt">Select a move to see its classification.</string>
+    <string name="computer_header">Computer</string>
+    <string name="search_username_hint">Search for username…</string>
+    <string name="paste_pgn_title">Paste PGN</string>
+    <string name="paste_pgn_hint">Paste your PGN here…</string>
+    <string name="load_pgn_button">Load PGN</string>
+    <string name="upload_pgn_title">Upload PGN File</string>
+    <string name="choose_pgn_button">Choose PGN File</string>
+    <string name="flip_board">Flip Board</string>
+    <string name="share_fen">Share FEN</string>
+    <string name="copy_pgn">Copy PGN</string>
+    <string name="export_pgn">Download PGN</string>
+    <string name="cd_restart">Restart game</string>
+    <string name="cd_backward">Previous move</string>
+    <string name="cd_quick_menu">Quick menu</string>
+    <string name="cd_forward">Next move</string>
+    <string name="cd_skip_to_end">Skip to end</string>
+    <string name="cd_filter">Filter games</string>
+    <string name="cd_search">Search games</string>
+    <string name="cd_github">View source on GitHub</string>
+    <string name="cd_app_logo">Centichess crown logo</string>
+    <string name="cd_player_avatar">Player avatar</string>
+    <string name="cd_classification_icon">Move classification icon</string>
+</resources>
