@@ -99,6 +99,111 @@ class GamesRepository {
         items to oldestCreatedAt
     }
 
+    suspend fun fetchLastGamesForFixer(
+        username: String,
+        platform: Platform,
+        limit: Int = 50
+    ): List<GameListItem> = withContext(Dispatchers.IO) {
+        val cleanUser = username.trim()
+        require(cleanUser.isNotBlank()) { "Please enter a username" }
+
+        when (platform) {
+            Platform.LICHESS -> {
+                val encodedUser = URLEncoder.encode(cleanUser, "UTF-8")
+                val url = "https://lichess.org/api/games/user/$encodedUser" +
+                    "?max=$limit&pgnInJson=true&opening=true" +
+                    "&perfType=ultraBullet,bullet,blitz,rapid,classical,correspondence"
+
+                val request = Request.Builder()
+                    .url(url)
+                    .header("Accept", "application/x-ndjson")
+                    .header("User-Agent", "CentichessAndroid/1.0")
+                    .build()
+
+                val body = client.newCall(request).execute().use { response ->
+                    if (response.code == 404) {
+                        throw IllegalStateException("Lichess user \"$cleanUser\" not found.")
+                    }
+                    if (!response.isSuccessful) {
+                        throw IllegalStateException("Lichess returned HTTP ${response.code}.")
+                    }
+                    response.body?.string().orEmpty()
+                }
+
+                body.trim().lines()
+                    .filter { it.isNotBlank() }
+                    .mapNotNull { line ->
+                        runCatching {
+                            val obj = JSONObject(line)
+                            val variant = obj.optString("variant", "standard")
+                            if (variant != "standard") return@mapNotNull null
+                            val item = parseLichessGame(obj, cleanUser)
+                            if (item.pgn.isNullOrBlank()) null else item
+                        }.getOrNull()
+                    }
+                    .take(limit)
+            }
+
+            Platform.CHESSCOM -> {
+                val encodedUser = URLEncoder.encode(cleanUser.lowercase(), "UTF-8")
+                val archivesUrl = "https://api.chess.com/pub/player/$encodedUser/games/archives"
+                val archivesBody = executeGetOrThrow(archivesUrl, "Chess.com user \"$cleanUser\" not found.")
+                val archivesArr = JSONObject(archivesBody).optJSONArray("archives")
+                    ?: return@withContext emptyList()
+
+                val archiveUrls = (0 until archivesArr.length())
+                    .map { archivesArr.getString(it) }
+                    .sortedDescending()
+
+                val collected = mutableListOf<GameListItem>()
+                for (archiveUrl in archiveUrls) {
+                    if (collected.size >= limit) break
+                    val body = executeGet(archiveUrl) ?: continue
+                    val gamesArr = JSONObject(body).optJSONArray("games") ?: continue
+                    val monthGames = mutableListOf<GameListItem>()
+                    for (i in 0 until gamesArr.length()) {
+                        val obj = gamesArr.getJSONObject(i)
+                        if (obj.optString("rules", "chess") != "chess") continue
+                        parseChessComGame(obj, cleanUser)?.let { monthGames.add(it) }
+                    }
+                    monthGames.sortByDescending { it.endTimeSeconds }
+                    collected.addAll(monthGames)
+                }
+
+                collected.sortedByDescending { it.endTimeSeconds }.take(limit)
+            }
+
+            Platform.PGN -> {
+                val pgnText = username.trim()
+                if (pgnText.isBlank()) return@withContext emptyList()
+                val loaded = loadGameFromPgn(pgnText)
+                val headers = ChessBoard.parsePgnHeaders(pgnText)
+                val white = headers["white"] ?: loaded.white.name
+                val black = headers["black"] ?: loaded.black.name
+                val whiteElo = headers["whiteelo"]?.toIntOrNull() ?: 1500
+                val blackElo = headers["blackelo"]?.toIntOrNull() ?: 1500
+                listOf(
+                    GameListItem(
+                        gameId = "pgn_import_${System.currentTimeMillis()}",
+                        white = white,
+                        whiteRating = whiteElo,
+                        black = black,
+                        blackRating = blackElo,
+                        result = loaded.result,
+                        timeMs = 0L,
+                        timeControl = TimeControlFilter.OTHER,
+                        accuracy = "-",
+                        isWhite = true,
+                        rated = true,
+                        endTimeSeconds = System.currentTimeMillis() / 1000L,
+                        platform = Platform.PGN,
+                        pgn = pgnText
+                    )
+                )
+            }
+        }
+    }
+
     suspend fun loadFullGame(item: GameListItem, searchUsername: String): LoadedGame = withContext(Dispatchers.IO) {
         when (item.platform) {
             Platform.PGN -> loadGameFromPgn(item.pgn.orEmpty())
@@ -322,6 +427,15 @@ class GamesRepository {
 
         val lastMoveAt = obj.optLong("lastMoveAt", obj.optLong("createdAt", 0L))
 
+        val openingObj = obj.optJSONObject("opening")
+        val openingEco = openingObj?.optString("eco", "").orEmpty()
+        val openingTitle = openingObj?.optString("name", "").orEmpty()
+        val openingLabel = when {
+            openingEco.isNotBlank() && openingTitle.isNotBlank() -> "$openingEco: $openingTitle"
+            openingTitle.isNotBlank() -> openingTitle
+            else -> null
+        }
+
         return GameListItem(
             gameId = obj.optString("id", ""),
             white = whiteName,
@@ -337,7 +451,8 @@ class GamesRepository {
             endTimeSeconds = lastMoveAt / 1000L,
             platform = Platform.LICHESS,
             pgn = obj.optString("pgn", "").takeIf { it.isNotBlank() },
-            gameUrl = "https://lichess.org/${obj.optString("id", "")}"
+            gameUrl = "https://lichess.org/${obj.optString("id", "")}",
+            openingName = openingLabel
         )
     }
 
@@ -358,6 +473,18 @@ class GamesRepository {
             .build()
         return client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) null else response.body?.string()
+        }
+    }
+
+    private fun executeGetOrThrow(url: String, notFoundMessage: String): String {
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "CentichessAndroid/1.0")
+            .build()
+        return client.newCall(request).execute().use { response ->
+            if (response.code == 404) throw IllegalStateException(notFoundMessage)
+            if (!response.isSuccessful) throw IllegalStateException("Request failed: HTTP ${response.code}")
+            response.body?.string().orEmpty()
         }
     }
 }

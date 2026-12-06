@@ -44,13 +44,27 @@ class MainActivityRobolectricTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("pgn_input_field").assertIsDisplayed()
 
-        // Switch to Settings tab
-        composeTestRule.onNodeWithTag("tab_button_settings").performClick()
+        // Switch to Opening Fixer tab and toggle platform & depth
+        composeTestRule.onNodeWithTag("tab_button_fixer").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("opening_fixer_tab").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("fixer_intro_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("fixer_platform_lichess").performClick()
+        composeTestRule.onNodeWithTag("fixer_depth_12").performClick()
+        composeTestRule.waitForIdle()
+
+        // Scroll section tabs to Endgames tab
+        composeTestRule.onNodeWithTag("tab_button_endgames").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("endgames_tab").assertIsDisplayed()
+
+        // Scroll to Settings tab
+        composeTestRule.onNodeWithTag("tab_button_settings").performScrollTo().performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("settings_tab").assertIsDisplayed()
 
         // Switch back to Report tab and flip board via quick menu
-        composeTestRule.onNodeWithTag("tab_button_report").performClick()
+        composeTestRule.onNodeWithTag("tab_button_report").performScrollTo().performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("quick_menu_button").performClick()
         composeTestRule.waitForIdle()

@@ -3,7 +3,13 @@
     <string name="tab_report">Report</string>
     <string name="tab_moves">Moves</string>
     <string name="tab_games">Games</string>
+    <string name="tab_fixer">Fixer</string>
     <string name="tab_settings">Settings</string>
+    <string name="fixer_title">Opening Fixer</string>
+    <string name="fixer_intro_description">Find and drill the opening mistakes holding back your rating across your last 50 games.</string>
+    <string name="fixer_scan_50">Scan 50</string>
+    <string name="fixer_cancel">Cancel</string>
+    <string name="fixer_open_game">Open full game</string>
     <string name="analyzing_game_title">Analyzing Game</string>
     <string name="analyzing_game_subtitle">Stockfish is analyzing your game…</string>
     <string name="select_move_prompt">Select a move to see its classification.</string>

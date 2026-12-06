@@ -161,4 +161,57 @@ class CentichessCoreTest {
         assertTrue(summary.message.isNotBlank())
         assertEquals(50.0, EvaluationMath.scoreToPercentage(0), 0.01)
     }
+
+    @Test
+    fun openingFixerAnalyzer_extractsMovesAndEvaluatesPlayerLosses() {
+        val item = com.mtk.centichess.data.GameListItem(
+            gameId = "g1",
+            white = "Hero",
+            whiteRating = 1500,
+            black = "Villain",
+            blackRating = 1500,
+            result = "loss",
+            timeMs = 180000L,
+            timeControl = com.mtk.centichess.data.TimeControlFilter.BLITZ,
+            accuracy = "-",
+            isWhite = true,
+            rated = true,
+            endTimeSeconds = 1000L,
+            platform = com.mtk.centichess.data.Platform.CHESSCOM,
+            pgn = """
+                [White "Hero"]
+                [Black "Villain"]
+                [Result "0-1"]
+                [Opening "Italian Game"]
+
+                1. e4 e5 2. Nf3 Nc6 3. Bc4 Nf6 4. Ng5 d5 5. exd5 Nxd5 0-1
+            """.trimIndent()
+        )
+        val extracted = com.mtk.centichess.openingfixer.OpeningFixerAnalyzer.extractOpeningMovesFromGames(
+            games = listOf(item),
+            openingBook = null
+        )
+        assertEquals(1, extracted.size)
+        assertEquals(5, extracted[0].playerMoves.size)
+        assertEquals("e4", extracted[0].playerMoves[0].playedSan)
+        assertEquals("Italian Game", extracted[0].openingName)
+
+        // Verify eval loss computation for top move vs blunder
+        val beforeLines = listOf(
+            EvaluatedLine(1, "d2d4", 10, 40, "cp", listOf("d2d4")),
+            EvaluatedLine(2, "b1c3", 10, 20, "cp", listOf("b1c3"))
+        )
+        val afterBlunder = listOf(
+            EvaluatedLine(1, "d7d5", 10, -220, "cp", listOf("d7d5"))
+        )
+        val lossOutcome = com.mtk.centichess.openingfixer.OpeningFixerAnalyzer.evaluatePlayerMoveLoss(
+            beforeLines = beforeLines,
+            afterLines = afterBlunder,
+            playedUci = "g1f3",
+            playerIsWhite = true
+        )
+        assertNotNull(lossOutcome)
+        assertEquals(260, lossOutcome!!.evalLossCp)
+        assertEquals("d2d4", lossOutcome.bestMoveUci)
+    }
 }

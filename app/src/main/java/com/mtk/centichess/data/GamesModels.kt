@@ -54,7 +54,8 @@ data class GameListItem(
     val endTimeSeconds: Long,
     val platform: Platform,
     val pgn: String? = null,
-    val gameUrl: String? = null
+    val gameUrl: String? = null,
+    val openingName: String? = null
 )
 
 data class LoadedGame(

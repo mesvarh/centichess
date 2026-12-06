@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.mtk.centichess.evaluation.EngineType
 import kotlinx.coroutines.flow.Flow
@@ -40,7 +41,8 @@ data class AppSettings(
     val audioEnabled: Boolean = true,
     val lastUserChessCom: String = "",
     val lastUserLichess: String = "",
-    val lastPgn: String = ""
+    val lastPgn: String = "",
+    val solvedEndgameIds: Set<String> = emptySet()
 )
 
 class SettingsDataStore(private val context: Context) {
@@ -60,7 +62,8 @@ class SettingsDataStore(private val context: Context) {
             audioEnabled = prefs[KEY_AUDIO_ENABLED] ?: true,
             lastUserChessCom = prefs[KEY_LAST_USER_CHESSCOM] ?: "",
             lastUserLichess = prefs[KEY_LAST_USER_LICHESS] ?: "",
-            lastPgn = prefs[KEY_LAST_PGN] ?: ""
+            lastPgn = prefs[KEY_LAST_PGN] ?: "",
+            solvedEndgameIds = prefs[KEY_SOLVED_ENDGAMES] ?: emptySet()
         )
     }
 
@@ -117,6 +120,13 @@ class SettingsDataStore(private val context: Context) {
         }
     }
 
+    suspend fun markEndgameSolved(drillId: String) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[KEY_SOLVED_ENDGAMES] ?: emptySet()
+            prefs[KEY_SOLVED_ENDGAMES] = current + drillId
+        }
+    }
+
     companion object {
         private val KEY_BOARD_THEME = stringPreferencesKey("board_theme")
         private val KEY_LIGHT_COLOR = intPreferencesKey("board_light_color")
@@ -130,6 +140,7 @@ class SettingsDataStore(private val context: Context) {
         private val KEY_LAST_USER_CHESSCOM = stringPreferencesKey("last_user_chesscom")
         private val KEY_LAST_USER_LICHESS = stringPreferencesKey("last_user_lichess")
         private val KEY_LAST_PGN = stringPreferencesKey("last_pgn")
+        private val KEY_SOLVED_ENDGAMES = stringSetPreferencesKey("solved_endgame_ids")
 
         val BOARD_THEMES = listOf(
             BoardThemePreset("classic", "Classic", Color(0xFFF0D9B5), Color(0xFFB58863)),

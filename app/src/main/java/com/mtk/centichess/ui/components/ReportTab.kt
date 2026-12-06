@@ -206,6 +206,21 @@ private fun GameGraphView(
                 strokeWidth = 2.5f
             )
 
+            // Draw classification markers for significant moves (Brilliant, Great, Blunder, Mistake)
+            for (i in moves.indices) {
+                val move = moves[i]
+                val c = move.classification
+                if (c == Classification.BRILLIANT || c == Classification.GREAT || c == Classification.BLUNDER || c == Classification.MISTAKE) {
+                    val cx = (increment * i) + (increment / 2f)
+                    val cy = ((h / 100f) * move.graph.toFloat()).coerceIn(8f, h - 8f)
+                    drawCircle(
+                        color = c.color,
+                        radius = if (c == Classification.BRILLIANT || c == Classification.BLUNDER) 5f else 4f,
+                        center = Offset(cx, cy)
+                    )
+                }
+            }
+
             // Active Move Dot
             val activeIdx = if (isInteracting && hoverIndex in moves.indices) {
                 hoverIndex
@@ -225,7 +240,7 @@ private fun GameGraphView(
                 )
                 drawCircle(
                     color = move.classification.color,
-                    radius = 7f,
+                    radius = 8f,
                     center = Offset(x, y)
                 )
 

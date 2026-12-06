@@ -1,5 +1,7 @@
 package com.mtk.centichess.ui.components
 
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -25,6 +27,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddBox
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.IndeterminateCheckBox
 import androidx.compose.material.icons.filled.RocketLaunch
@@ -85,6 +89,7 @@ fun GamesTab(
     onLoadPgn: (String, String) -> Unit,
     onSelectGame: (GameListItem) -> Unit,
     onLoadMore: () -> Unit,
+    onCopyPgn: (GameListItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -154,11 +159,36 @@ fun GamesTab(
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = stringResource(R.string.paste_pgn_title),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = CentichessColors.TextPrimary
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.paste_pgn_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = CentichessColors.TextPrimary
+                    )
+                    TextButton(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
+                            if (!clipText.isNullOrBlank()) {
+                                onPgnTextChange(clipText)
+                            }
+                        },
+                        modifier = Modifier.testTag("paste_clipboard_pgn_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.ContentPaste,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = CentichessColors.AccentCyan
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Paste", color = CentichessColors.AccentCyan)
+                    }
+                }
                 OutlinedTextField(
                     value = state.pgnInputText,
                     onValueChange = onPgnTextChange,
@@ -336,7 +366,8 @@ fun GamesTab(
                             GameListCard(
                                 game = game,
                                 avatarUrl = if (game.isWhite) state.avatarMap[game.black] else state.avatarMap[game.white],
-                                onClick = { onSelectGame(game) }
+                                onClick = { onSelectGame(game) },
+                                onCopyPgn = { onCopyPgn(game) }
                             )
                         }
 
@@ -407,7 +438,8 @@ fun GamesTab(
 private fun GameListCard(
     game: GameListItem,
     avatarUrl: String?,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onCopyPgn: () -> Unit
 ) {
     val opponentName = if (game.isWhite) game.black else game.white
     val opponentRating = if (game.isWhite) game.blackRating else game.whiteRating
@@ -443,7 +475,7 @@ private fun GameListCard(
             .background(CentichessColors.SidebarInnerBase)
             .border(1.dp, CentichessColors.BorderSubtle, RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
             .testTag("game_item_${game.gameId}"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
@@ -500,7 +532,7 @@ private fun GameListCard(
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
                 text = displayAccuracy,
@@ -519,6 +551,19 @@ private fun GameListCard(
                 tint = resultColor,
                 modifier = Modifier.size(22.dp)
             )
+            IconButton(
+                onClick = onCopyPgn,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("copy_pgn_${game.gameId}")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.ContentCopy,
+                    contentDescription = stringResource(R.string.copy_pgn),
+                    tint = CentichessColors.AccentCyan,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
 }

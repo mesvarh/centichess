@@ -1,6 +1,9 @@
 package com.mtk.centichess.ui
 
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.webkit.WebView
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.AndroidViewModel
@@ -30,6 +33,18 @@ import com.mtk.centichess.evaluation.EngineType
 import com.mtk.centichess.evaluation.EvaluationQueue
 import com.mtk.centichess.evaluation.MoveEvaluator
 import com.mtk.centichess.evaluation.StockfishEngineManager
+import com.mtk.centichess.openingfixer.ColorFilter
+import com.mtk.centichess.openingfixer.DEMO_MISTAKE_GROUP
+import com.mtk.centichess.openingfixer.DrillFeedbackStatus
+import com.mtk.centichess.openingfixer.FixerSort
+import com.mtk.centichess.openingfixer.OpeningDrillState
+import com.mtk.centichess.openingfixer.OpeningFixerAnalyzer
+import com.mtk.centichess.openingfixer.OpeningFixerUiState
+import com.mtk.centichess.openingfixer.OpeningMistakeGroup
+import com.mtk.centichess.openingfixer.OpeningPracticeState
+import com.mtk.centichess.openingfixer.PracticeStatus
+import com.mtk.centichess.endgames.*
+import com.mtk.centichess.openings.*
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,6 +59,9 @@ enum class AppTab(val label: String) {
     REPORT("Report"),
     MOVES("Moves"),
     GAMES("Games"),
+    FIXER("Fixer"),
+    OPENINGS("Openings"),
+    ENDGAMES("Endgames"),
     SETTINGS("Settings")
 }
 
@@ -119,6 +137,9 @@ data class MainUiState(
     val moveTreeVersion: Int = 0,
     val settings: AppSettings = AppSettings(),
     val gamesTab: GamesTabUiState = GamesTabUiState(),
+    val openingFixer: OpeningFixerUiState = OpeningFixerUiState(),
+    val openingsTab: OpeningsTabUiState = OpeningsTabUiState(),
+    val endgamesTab: EndgamesTabUiState = EndgamesTabUiState(),
     val snackbarMessage: String? = null
 )
 
@@ -136,6 +157,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var currentGame: LoadedGame = repository.loadEmptyGame()
     private var analysisJob: Job? = null
     private var analysisCancelled = AtomicBoolean(false)
+    private var fixerScanJob: Job? = null
+    private var fixerCancelled = AtomicBoolean(false)
     private var factCycleJob: Job? = null
     private var lichessUntilTimestamp: Long? = null
     private var lastLoadedPlatformCache = mutableMapOf<Platform, String>()
@@ -178,7 +201,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 )
                             } else {
                                 state.gamesTab
-                            }
+                            },
+                            openingFixer = if (firstLoad && state.openingFixer.username.isBlank()) {
+                                val initialUser = if (state.openingFixer.platform == Platform.LICHESS) {
+                                    newSettings.lastUserLichess
+                                } else {
+                                    newSettings.lastUserChessCom
+                                }
+                                state.openingFixer.copy(username = initialUser)
+                            } else {
+                                state.openingFixer
+                            },
+                            endgamesTab = state.endgamesTab.copy(
+                                solvedIds = state.endgamesTab.solvedIds + newSettings.solvedEndgameIds
+                            )
+                        )
+                    }
+                } else if (newSettings.solvedEndgameIds != _uiState.value.endgamesTab.solvedIds) {
+                    _uiState.update { state ->
+                        state.copy(
+                            endgamesTab = state.endgamesTab.copy(
+                                solvedIds = state.endgamesTab.solvedIds + newSettings.solvedEndgameIds
+                            )
                         )
                     }
                 }
@@ -200,7 +244,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectTab(tab: AppTab) {
+        val prevTab = _uiState.value.activeTab
         _uiState.update { it.copy(activeTab = tab) }
+        if (tab == AppTab.FIXER) {
+            val fixer = _uiState.value.openingFixer
+            if (fixer.isPracticeModeActive && fixer.practiceState != null) {
+                applyPracticeToBoard(fixer.practiceState)
+            } else {
+                val drill = fixer.drillState
+                if (drill != null) {
+                    applyDrillToBoard(drill)
+                }
+            }
+        } else if (tab == AppTab.ENDGAMES) {
+            val activeEndgame = _uiState.value.endgamesTab.activeDrillState
+            if (activeEndgame != null) {
+                applyEndgameToBoard(activeEndgame)
+            }
+        } else if (prevTab == AppTab.FIXER || prevTab == AppTab.ENDGAMES) {
+            val userIsBlack = currentGame.username.equals(currentGame.black.name, ignoreCase = true)
+            _uiState.update {
+                it.copy(
+                    flipped = userIsBlack,
+                    whitePlayer = currentGame.white,
+                    blackPlayer = currentGame.black
+                )
+            }
+            syncBoardToNode(moveTree.currentNode, playSound = false)
+        }
     }
 
     fun clearSnackbar() {
@@ -213,12 +284,61 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Board Interaction & Move Navigation ---
 
-    fun onSquareClicked(square: String) {
+    private fun maybeAutoResetFixerWrongAttempt(squareToCheck: String): MainUiState {
         val state = _uiState.value
-        if (state.isAnalyzingGame) return
+        if (state.activeTab != AppTab.FIXER) return state
 
-        // Always clear user arrows/markers on tap (matches Chessboard.js)
-        val clearedState = state.copy(markedSquares = emptySet(), arrows = emptyList())
+        if (state.openingFixer.isPracticeModeActive) {
+            val practice = state.openingFixer.practiceState ?: return state
+            if (practice.status == PracticeStatus.WRONG_MOVE || practice.status == PracticeStatus.ORIGINAL_MISTAKE) {
+                val board = ChessBoard(practice.boardFen)
+                val piece = board.get(squareToCheck)
+                if (piece != null && piece.color == practice.playerColor) {
+                    val reset = practice.copy(
+                        status = PracticeStatus.READY_TO_MOVE,
+                        classificationBadge = null,
+                        arrows = emptyList(),
+                        feedbackTitle = "Try Again",
+                        feedbackMessage = "Choose your move carefully."
+                    )
+                    _uiState.update { it.copy(openingFixer = it.openingFixer.copy(practiceState = reset)) }
+                    applyPracticeToBoard(reset)
+                    return _uiState.value
+                }
+            }
+            return state
+        }
+
+        val drill = state.openingFixer.drillState ?: return state
+        if (drill.status != DrillFeedbackStatus.WRONG_MOVE &&
+            drill.status != DrillFeedbackStatus.ORIGINAL_MISTAKE
+        ) {
+            return state
+        }
+        val mistake = state.openingFixer.mistakeGroups.firstOrNull { it.id == drill.mistakeId } ?: return state
+        val pieceOnBefore = ChessBoard(mistake.beforeFen).get(squareToCheck)
+        if (pieceOnBefore != null && pieceOnBefore.color == mistake.playerColor) {
+            val resetDrill = buildInitialDrillState(mistake)
+            _uiState.update { it.copy(openingFixer = it.openingFixer.copy(drillState = resetDrill)) }
+            applyDrillToBoard(resetDrill, mistake)
+            return _uiState.value
+        }
+        return state
+    }
+
+    fun onSquareClicked(square: String) {
+        val baseState = maybeAutoResetFixerWrongAttempt(square)
+        if (baseState.isAnalyzingGame) return
+
+        val keepHintArrows = (baseState.activeTab == AppTab.FIXER &&
+            (baseState.openingFixer.drillState?.status == DrillFeedbackStatus.HINT ||
+             baseState.openingFixer.practiceState?.arrows?.isNotEmpty() == true)) ||
+            (baseState.activeTab == AppTab.ENDGAMES &&
+             baseState.endgamesTab.activeDrillState?.arrows?.isNotEmpty() == true)
+        val clearedState = baseState.copy(
+            markedSquares = emptySet(),
+            arrows = if (keepHintArrows) baseState.arrows else emptyList()
+        )
 
         val board = ChessBoard(clearedState.boardFen)
         val currentlySelected = clearedState.selectedSquare
@@ -247,7 +367,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onPieceDragged(from: String, to: String) {
-        val state = _uiState.value
+        val state = maybeAutoResetFixerWrongAttempt(from)
         if (state.isAnalyzingGame || from == to) return
 
         val board = ChessBoard(state.boardFen)
@@ -319,6 +439,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun executeValidatedMove(from: String, to: String, promotion: PieceType?) {
+        val state = _uiState.value
+        if (state.activeTab == AppTab.FIXER) {
+            if (state.openingFixer.isPracticeModeActive && state.openingFixer.practiceState != null) {
+                executeFixerPracticeMove(from, to, promotion)
+                return
+            }
+            if (state.openingFixer.drillState != null) {
+                executeFixerDrillMove(from, to, promotion)
+                return
+            }
+        }
+        if (state.activeTab == AppTab.ENDGAMES && state.endgamesTab.activeDrillState != null) {
+            executeEndgameMove(from, to, promotion)
+            return
+        }
+
         val currentNode = moveTree.currentNode
         val board = ChessBoard(currentNode.fen)
         val moveObj = board.move(from, to, promotion) ?: return
@@ -644,6 +780,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         snackbarMessage = e.message ?: "Failed to load game"
                     )
                 }
+            }
+        }
+    }
+
+    fun copyGamePgn(item: GameListItem) {
+        viewModelScope.launch {
+            try {
+                val pgn = if (!item.pgn.isNullOrBlank()) {
+                    item.pgn
+                } else {
+                    val loaded = repository.loadFullGame(item, _uiState.value.gamesTab.searchQuery)
+                    loaded.pgn
+                }
+                if (pgn.isBlank()) {
+                    _uiState.update { it.copy(snackbarMessage = "No PGN available for this game") }
+                    return@launch
+                }
+                val app = getApplication<Application>()
+                val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("Centichess PGN", pgn))
+                _uiState.update { it.copy(snackbarMessage = "PGN copied to clipboard") }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(snackbarMessage = e.message ?: "Failed to copy PGN") }
             }
         }
     }
@@ -1017,6 +1176,1443 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsDataStore.setAudioEnabled(enabled) }
     }
 
+    // --- Opening Fixer Actions ---
+
+    fun setFixerPlatform(platform: Platform) {
+        val savedUser = when (platform) {
+            Platform.CHESSCOM -> _uiState.value.settings.lastUserChessCom
+            Platform.LICHESS -> _uiState.value.settings.lastUserLichess
+            Platform.PGN -> ""
+        }
+        _uiState.update { state ->
+            state.copy(
+                openingFixer = state.openingFixer.copy(
+                    platform = platform,
+                    username = if (platform == Platform.PGN) "" else savedUser.ifBlank { state.openingFixer.username },
+                    errorMessage = null
+                )
+            )
+        }
+    }
+
+    fun setFixerUsername(username: String) {
+        _uiState.update { state ->
+            state.copy(openingFixer = state.openingFixer.copy(username = username, errorMessage = null))
+        }
+    }
+
+    fun setFixerDepth(depth: Int) {
+        _uiState.update { state ->
+            state.copy(openingFixer = state.openingFixer.copy(scanDepth = depth.coerceIn(6, 16)))
+        }
+    }
+
+    fun setFixerColorFilter(filter: ColorFilter) {
+        _uiState.update { state ->
+            state.copy(openingFixer = state.openingFixer.copy(colorFilter = filter))
+        }
+    }
+
+    fun setFixerSort(sort: FixerSort) {
+        _uiState.update { state ->
+            state.copy(openingFixer = state.openingFixer.copy(sortBy = sort))
+        }
+    }
+
+    fun toggleFixerRepertoireBreakdown() {
+        _uiState.update { state ->
+            state.copy(
+                openingFixer = state.openingFixer.copy(
+                    showRepertoireBreakdown = !state.openingFixer.showRepertoireBreakdown
+                )
+            )
+        }
+    }
+
+    fun scanOpeningMistakes() {
+        val fixer = _uiState.value.openingFixer
+        val cleanUser = fixer.username.trim()
+        if (cleanUser.isBlank()) {
+            _uiState.update {
+                it.copy(openingFixer = it.openingFixer.copy(errorMessage = "Enter a Chess.com or Lichess username first."))
+            }
+            return
+        }
+
+        fixerCancelled.set(true)
+        fixerScanJob?.cancel()
+        fixerCancelled = AtomicBoolean(false)
+        val cancelFlag = fixerCancelled
+
+        _uiState.update { state ->
+            state.copy(
+                openingFixer = state.openingFixer.copy(
+                    isScanning = true,
+                    scanPhaseLabel = "Fetching last 50 ${fixer.platform.label} games…",
+                    scanProgressPercent = 2,
+                    errorMessage = null
+                )
+            )
+        }
+
+        fixerScanJob = viewModelScope.launch {
+            try {
+                settingsDataStore.setLastSearch(fixer.platform, cleanUser)
+                val games = repository.fetchLastGamesForFixer(cleanUser, fixer.platform, limit = 50)
+                if (cancelFlag.get()) return@launch
+
+                if (games.isEmpty()) {
+                    _uiState.update { state ->
+                        state.copy(
+                            openingFixer = state.openingFixer.copy(
+                                isScanning = false,
+                                hasScanned = true,
+                                gamesScannedCount = 0,
+                                mistakeGroups = emptyList(),
+                                openingStats = emptyList(),
+                                selectedMistakeId = null,
+                                drillState = null,
+                                errorMessage = "No standard chess games found for $cleanUser on ${fixer.platform.label}."
+                            )
+                        )
+                    }
+                    return@launch
+                }
+
+                val result = OpeningFixerAnalyzer.scanGames(
+                    games = games,
+                    engineManager = engineManager,
+                    openingBook = openingBook,
+                    engineType = _uiState.value.settings.engineType,
+                    scanDepth = fixer.scanDepth,
+                    isCancelled = cancelFlag,
+                    onProgress = { pct, label ->
+                        if (!cancelFlag.get()) {
+                            _uiState.update { state ->
+                                state.copy(
+                                    openingFixer = state.openingFixer.copy(
+                                        scanProgressPercent = pct,
+                                        scanPhaseLabel = label
+                                    )
+                                )
+                            }
+                        }
+                    }
+                )
+
+                if (cancelFlag.get()) return@launch
+
+                val firstMistake = result.mistakeGroups.firstOrNull()
+                val initialDrill = firstMistake?.let { buildInitialDrillState(it) }
+                val cachedAvatars = buildMap {
+                    putAll(_uiState.value.gamesTab.avatarMap)
+                    putAll(_uiState.value.openingFixer.avatarMap)
+                    repository.getCachedAvatar(cleanUser)?.let { put(cleanUser, it) }
+                    for (group in result.mistakeGroups) {
+                        for (occ in group.occurrences) {
+                            repository.getCachedAvatar(occ.whiteName)?.let { put(occ.whiteName, it) }
+                            repository.getCachedAvatar(occ.blackName)?.let { put(occ.blackName, it) }
+                        }
+                    }
+                }
+
+                _uiState.update { state ->
+                    state.copy(
+                        openingFixer = state.openingFixer.copy(
+                            isScanning = false,
+                            hasScanned = true,
+                            scanProgressPercent = 100,
+                            scanPhaseLabel = "Complete",
+                            gamesScannedCount = result.gamesScanned,
+                            scanWins = result.wins,
+                            scanDraws = result.draws,
+                            scanLosses = result.losses,
+                            mistakeGroups = result.mistakeGroups,
+                            openingStats = result.openingStats,
+                            avatarMap = cachedAvatars,
+                            selectedMistakeId = firstMistake?.id,
+                            selectedOccurrenceIndex = 0,
+                            drillState = initialDrill,
+                            fixedIds = emptySet(),
+                            errorMessage = null
+                        )
+                    )
+                }
+
+                if (initialDrill != null && _uiState.value.activeTab == AppTab.FIXER) {
+                    applyDrillToBoard(initialDrill, firstMistake)
+                }
+
+                if (fixer.platform == Platform.CHESSCOM) {
+                    fetchAvatarsForFixer(cleanUser, result.mistakeGroups)
+                }
+            } catch (e: Exception) {
+                if (cancelFlag.get()) return@launch
+                _uiState.update { state ->
+                    state.copy(
+                        openingFixer = state.openingFixer.copy(
+                            isScanning = false,
+                            errorMessage = e.message ?: "Failed to scan opening games."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelOpeningScan() {
+        fixerCancelled.set(true)
+        fixerScanJob?.cancel()
+        _uiState.update { state ->
+            state.copy(openingFixer = state.openingFixer.copy(isScanning = false, scanPhaseLabel = "Cancelled"))
+        }
+    }
+
+    fun selectMistakeForDrill(mistake: OpeningMistakeGroup) {
+        val drill = buildInitialDrillState(mistake)
+        _uiState.update { state ->
+            state.copy(
+                openingFixer = state.openingFixer.copy(
+                    selectedMistakeId = mistake.id,
+                    selectedOccurrenceIndex = 0,
+                    drillState = drill
+                )
+            )
+        }
+        applyDrillToBoard(drill, mistake, occurrenceIndex = 0)
+    }
+
+    fun selectMistakeOccurrence(index: Int) {
+        val fixer = _uiState.value.openingFixer
+        val mistake = fixer.mistakeGroups.firstOrNull { it.id == fixer.selectedMistakeId } ?: return
+        if (mistake.occurrences.isEmpty()) return
+        val safeIdx = ((index % mistake.occurrences.size) + mistake.occurrences.size) % mistake.occurrences.size
+        _uiState.update { state ->
+            state.copy(openingFixer = state.openingFixer.copy(selectedOccurrenceIndex = safeIdx))
+        }
+        val drill = _uiState.value.openingFixer.drillState ?: return
+        applyDrillToBoard(drill, mistake, occurrenceIndex = safeIdx)
+    }
+
+    fun showFixerHint() {
+        val state = _uiState.value
+        val mistake = state.openingFixer.mistakeGroups.firstOrNull { it.id == state.openingFixer.selectedMistakeId } ?: return
+        if (mistake.bestMoveUci.length < 4) return
+        val from = mistake.bestMoveUci.substring(0, 2)
+        val to = mistake.bestMoveUci.substring(2, 4)
+
+        val updatedDrill = buildInitialDrillState(mistake).copy(
+            arrows = listOf(from to to),
+            status = DrillFeedbackStatus.HINT,
+            feedbackMessage = "Hint: Look at moving from ${from.uppercase()} to ${to.uppercase()}."
+        )
+        _uiState.update { it.copy(openingFixer = it.openingFixer.copy(drillState = updatedDrill)) }
+        applyDrillToBoard(updatedDrill, mistake)
+    }
+
+    fun revealFixerSolution() {
+        val state = _uiState.value
+        val mistake = state.openingFixer.mistakeGroups.firstOrNull { it.id == state.openingFixer.selectedMistakeId } ?: return
+        val uci = mistake.bestMoveUci
+        if (uci.length < 4) return
+
+        val board = ChessBoard(mistake.beforeFen)
+        val promo = uci.getOrNull(4)?.let { PieceType.fromCode(it) }
+        val moved = board.move(uci.substring(0, 2), uci.substring(2, 4), promo) ?: return
+        soundPlayer.playMoveSound(moved, state.settings.audioEnabled)
+
+        val lineText = if (mistake.bestLinePvSan.isNotEmpty()) {
+            " Best line: ${mistake.bestLinePvSan.joinToString(" ")}"
+        } else ""
+
+        val updatedDrill = OpeningDrillState(
+            mistakeId = mistake.id,
+            boardFen = board.fen(),
+            flipped = mistake.playerColor == PieceColor.BLACK,
+            lastMoveSquares = moved.from to moved.to,
+            classificationBadge = moved.to to Classification.PERFECT,
+            arrows = emptyList(),
+            status = DrillFeedbackStatus.REVEALED,
+            feedbackMessage = "Best is ${mistake.bestMoveSan} (${OpeningFixerAnalyzer.formatCpFromWhite(mistake.evalBeforeWhiteCp)}).$lineText",
+            attemptedMoveSan = moved.san
+        )
+        _uiState.update { it.copy(openingFixer = it.openingFixer.copy(drillState = updatedDrill)) }
+        applyDrillToBoard(updatedDrill, mistake, evalWhiteCp = mistake.evalBeforeWhiteCp)
+    }
+
+    fun retryFixerDrill() {
+        val state = _uiState.value
+        val mistake = state.openingFixer.mistakeGroups.firstOrNull { it.id == state.openingFixer.selectedMistakeId } ?: return
+        selectMistakeForDrill(mistake)
+    }
+
+    fun drillNextMistake() {
+        val fixer = _uiState.value.openingFixer
+        val list = fixer.filteredMistakes
+        if (list.isEmpty()) return
+        val currentIdx = list.indexOfFirst { it.id == fixer.selectedMistakeId }
+        val unfixedNext = list.drop((currentIdx + 1).coerceAtLeast(0)).firstOrNull { it.id !in fixer.fixedIds }
+            ?: list.firstOrNull { it.id !in fixer.fixedIds && it.id != fixer.selectedMistakeId }
+            ?: list[(currentIdx + 1) % list.size]
+        selectMistakeForDrill(unfixedNext)
+    }
+
+    fun openMistakeGame(mistake: OpeningMistakeGroup) {
+        val fixer = _uiState.value.openingFixer
+        val occurrence = mistake.occurrences.getOrNull(fixer.selectedOccurrenceIndex)
+            ?: mistake.occurrences.firstOrNull()
+            ?: return
+        if (occurrence.pgn.isBlank()) return
+        val loaded = repository.loadGameFromPgn(occurrence.pgn)
+        val avatars = fixer.avatarMap
+        val whitePlayerInfo = loaded.white.copy(
+            avatarUrl = loaded.white.avatarUrl ?: findAvatar(avatars, occurrence.whiteName)
+        )
+        val blackPlayerInfo = loaded.black.copy(
+            avatarUrl = loaded.black.avatarUrl ?: findAvatar(avatars, occurrence.blackName)
+        )
+        val withPlayer = loaded.copy(
+            username = fixer.username.trim().ifBlank { loaded.username },
+            white = whitePlayerInfo,
+            black = blackPlayerInfo
+        )
+        loadAndAnalyzeGame(withPlayer)
+    }
+
+    fun copyMistakeGamePgn(mistake: OpeningMistakeGroup) {
+        val fixer = _uiState.value.openingFixer
+        val occurrence = mistake.occurrences.getOrNull(fixer.selectedOccurrenceIndex)
+            ?: mistake.occurrences.firstOrNull()
+            ?: return
+        val pgn = occurrence.pgn.trim()
+        if (pgn.isBlank()) {
+            _uiState.update { it.copy(snackbarMessage = "No PGN available for this game") }
+            return
+        }
+        val app = getApplication<Application>()
+        val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("Centichess PGN", pgn))
+        _uiState.update { it.copy(snackbarMessage = "PGN copied to clipboard") }
+    }
+
+    // --- Openings Library Methods ---
+
+    fun updateOpeningsSearchQuery(query: String) {
+        _uiState.update { it.copy(openingsTab = it.openingsTab.copy(searchQuery = query)) }
+    }
+
+    fun selectOpeningsCategory(category: String) {
+        _uiState.update { it.copy(openingsTab = it.openingsTab.copy(selectedCategory = category)) }
+    }
+
+    fun loadOpeningVariation(variation: OpeningVariation) {
+        val group = CURATED_OPENINGS_LIBRARY.firstOrNull { g -> g.variations.any { it.id == variation.id } }
+        val isBlack = group?.side == PieceColor.BLACK
+
+        val pgnBuilder = StringBuilder()
+        var moveNum = 1
+        for (i in variation.movesSan.indices) {
+            if (i % 2 == 0) {
+                pgnBuilder.append("$moveNum. ")
+            }
+            pgnBuilder.append("${variation.movesSan[i]} ")
+            if (i % 2 != 0) {
+                moveNum++
+            }
+        }
+        val pgn = pgnBuilder.toString().trim()
+        val loaded = LoadedGame(
+            username = variation.name,
+            pgn = pgn,
+            result = "*",
+            white = PlayerInfo("White"),
+            black = PlayerInfo("Black"),
+            platform = Platform.PGN
+        )
+        loadAndAnalyzeGame(loaded)
+        _uiState.update { it.copy(flipped = isBlack) }
+        selectTab(AppTab.MOVES)
+        showMessage("Loaded variation: ${variation.name} (${if (isBlack) "Black perspective" else "White perspective"})")
+    }
+
+    // --- 100+ Endgames Training Drills ---
+
+    fun updateEndgamesSearchQuery(query: String) {
+        _uiState.update { it.copy(endgamesTab = it.endgamesTab.copy(searchQuery = query)) }
+    }
+
+    fun selectEndgameChapter(chapter: EndgameChapter) {
+        _uiState.update { it.copy(endgamesTab = it.endgamesTab.copy(selectedChapter = chapter)) }
+    }
+
+    fun selectEndgameStatusFilter(filter: EndgameStatusFilter) {
+        _uiState.update { it.copy(endgamesTab = it.endgamesTab.copy(statusFilter = filter)) }
+    }
+
+    fun startEndgameDrill(drill: EndgameDrillItem) {
+        val flipped = drill.playerColor == PieceColor.BLACK
+        val initial = EndgameActiveDrillState(
+            drillId = drill.id,
+            boardFen = drill.fen,
+            flipped = flipped,
+            playerColor = drill.playerColor,
+            currentPlyIndex = 0,
+            playedMovesSan = emptyList(),
+            lastMoveSquares = null,
+            classificationBadge = null,
+            arrows = emptyList(),
+            status = EndgameDrillStatus.READY,
+            feedbackTitle = "${if (drill.playerColor == PieceColor.WHITE) "White" else "Black"} to ${drill.goal.label}",
+            feedbackMessage = drill.prompt
+        )
+        _uiState.update {
+            it.copy(
+                activeTab = AppTab.ENDGAMES,
+                endgamesTab = it.endgamesTab.copy(
+                    activeDrillId = drill.id,
+                    activeDrillState = initial
+                )
+            )
+        }
+        applyEndgameToBoard(initial)
+    }
+
+    fun closeEndgameDrill() {
+        _uiState.update {
+            it.copy(
+                endgamesTab = it.endgamesTab.copy(
+                    activeDrillId = null,
+                    activeDrillState = null
+                )
+            )
+        }
+        val userIsBlack = currentGame.username.equals(currentGame.black.name, ignoreCase = true)
+        _uiState.update {
+            it.copy(
+                flipped = userIsBlack,
+                whitePlayer = currentGame.white,
+                blackPlayer = currentGame.black
+            )
+        }
+        syncBoardToNode(moveTree.currentNode, playSound = false)
+    }
+
+    fun showEndgameHint() {
+        val current = _uiState.value.endgamesTab.activeDrillState ?: return
+        val drill = _uiState.value.endgamesTab.drills.firstOrNull { it.id == current.drillId } ?: return
+        val expectedSan = drill.solutionMovesSan.getOrNull(current.currentPlyIndex) ?: return
+        val board = ChessBoard(current.boardFen)
+        val moveObj = board.legalMoves().firstOrNull { normalizeSanForEndgame(it.san) == normalizeSanForEndgame(expectedSan) }
+        if (moveObj == null) {
+            showMessage("Tap Play vs Stockfish to continue this endgame")
+            return
+        }
+        val updated = current.copy(
+            arrows = listOf(moveObj.from to moveObj.to),
+            feedbackTitle = "Hint",
+            feedbackMessage = "Look at moving from ${moveObj.from.uppercase()} to ${moveObj.to.uppercase()} (${moveObj.san})."
+        )
+        _uiState.update { it.copy(endgamesTab = it.endgamesTab.copy(activeDrillState = updated)) }
+        applyEndgameToBoard(updated)
+    }
+
+    fun revealEndgameSolution() {
+        val current = _uiState.value.endgamesTab.activeDrillState ?: return
+        val drill = _uiState.value.endgamesTab.drills.firstOrNull { it.id == current.drillId } ?: return
+        val board = ChessBoard(current.boardFen)
+        val nextSan = drill.solutionMovesSan.getOrNull(current.currentPlyIndex)
+        val nextMoveObj = if (nextSan != null) {
+            board.legalMoves().firstOrNull { normalizeSanForEndgame(it.san) == normalizeSanForEndgame(nextSan) }
+        } else null
+        val updated = current.copy(
+            arrows = if (nextMoveObj != null) listOf(nextMoveObj.from to nextMoveObj.to) else emptyList(),
+            status = EndgameDrillStatus.REVEALED,
+            feedbackTitle = "Theoretical Solution",
+            feedbackMessage = "Key line: ${drill.solutionMovesSan.joinToString(" ")}. ${drill.keyIdea}"
+        )
+        _uiState.update { it.copy(endgamesTab = it.endgamesTab.copy(activeDrillState = updated)) }
+        applyEndgameToBoard(updated)
+    }
+
+    fun retryEndgameDrill() {
+        val current = _uiState.value.endgamesTab.activeDrillState ?: return
+        val drill = _uiState.value.endgamesTab.drills.firstOrNull { it.id == current.drillId } ?: return
+        startEndgameDrill(drill)
+    }
+
+    fun nextEndgameDrill() {
+        val tab = _uiState.value.endgamesTab
+        val list = tab.filteredDrills.ifEmpty { tab.drills }
+        if (list.isEmpty()) return
+        val currentIdx = list.indexOfFirst { it.id == tab.activeDrillId }
+        val nextDrill = if (currentIdx >= 0) list[(currentIdx + 1) % list.size] else list.first()
+        startEndgameDrill(nextDrill)
+    }
+
+    fun startEndgameSparring() {
+        val current = _uiState.value.endgamesTab.activeDrillState ?: return
+        val updated = current.copy(
+            isSparring = true,
+            status = EndgameDrillStatus.SPARRING,
+            arrows = emptyList(),
+            feedbackTitle = "Sparring vs Stockfish",
+            feedbackMessage = "Play your moves on the board — Stockfish will defend every move!"
+        )
+        _uiState.update { it.copy(endgamesTab = it.endgamesTab.copy(activeDrillState = updated)) }
+        applyEndgameToBoard(updated)
+    }
+
+    private fun normalizeSanForEndgame(san: String): String =
+        san.trim().replace("0-0-0", "O-O-O").replace("0-0", "O-O").trimEnd('+', '#', '!', '?')
+
+    private fun executeEndgameMove(from: String, to: String, promotion: PieceType?) {
+        val state = _uiState.value
+        val active = state.endgamesTab.activeDrillState ?: return
+        if (active.status == EndgameDrillStatus.OPPONENT_THINKING) return
+        val drill = state.endgamesTab.drills.firstOrNull { it.id == active.drillId } ?: return
+
+        val board = ChessBoard(active.boardFen)
+        val moveObj = board.move(from, to, promotion) ?: return
+        soundPlayer.playMoveSound(moveObj, state.settings.audioEnabled)
+
+        if (active.isSparring) {
+            handleEndgameSparringMove(board, moveObj, active, drill)
+            return
+        }
+
+        val playedNorm = normalizeSanForEndgame(moveObj.san)
+        val expectedSan = drill.solutionMovesSan.getOrNull(active.currentPlyIndex)
+        val expectedNorm = expectedSan?.let { normalizeSanForEndgame(it) }
+        val isExpected = expectedNorm != null && playedNorm == expectedNorm
+        val isAltFirst = active.currentPlyIndex == 0 &&
+            drill.alternativeFirstMovesSan.any { normalizeSanForEndgame(it) == playedNorm }
+
+        if (isExpected || isAltFirst || board.isCheckmate()) {
+            val nextPly = active.currentPlyIndex + 1
+            val hasOppReply = !isAltFirst && nextPly < drill.solutionMovesSan.size && !board.isGameOver()
+            val completedDrill = !hasOppReply
+
+            if (completedDrill) {
+                markEndgameSolved(drill.id)
+                val solvedState = active.copy(
+                    boardFen = board.fen(),
+                    currentPlyIndex = nextPly,
+                    playedMovesSan = active.playedMovesSan + moveObj.san,
+                    lastMoveSquares = moveObj.from to moveObj.to,
+                    classificationBadge = moveObj.to to Classification.PERFECT,
+                    arrows = emptyList(),
+                    status = EndgameDrillStatus.SOLVED,
+                    feedbackTitle = "Endgame #${drill.number} Mastered!",
+                    feedbackMessage = "${moveObj.san} completes the key technique! Tap Play vs Stockfish to convert/hold further or Next for #${(drill.number % state.endgamesTab.drills.size) + 1}."
+                )
+                _uiState.update { it.copy(endgamesTab = it.endgamesTab.copy(activeDrillState = solvedState)) }
+                applyEndgameToBoard(solvedState)
+            } else {
+                val waitingState = active.copy(
+                    boardFen = board.fen(),
+                    currentPlyIndex = nextPly,
+                    playedMovesSan = active.playedMovesSan + moveObj.san,
+                    lastMoveSquares = moveObj.from to moveObj.to,
+                    classificationBadge = moveObj.to to Classification.EXCELLENT,
+                    arrows = emptyList(),
+                    status = EndgameDrillStatus.OPPONENT_THINKING,
+                    feedbackTitle = "Accurate Move!",
+                    feedbackMessage = "${moveObj.san} matches theory. Opponent is responding..."
+                )
+                _uiState.update { it.copy(endgamesTab = it.endgamesTab.copy(activeDrillState = waitingState)) }
+                applyEndgameToBoard(waitingState)
+
+                viewModelScope.launch {
+                    delay(380)
+                    val cur = _uiState.value.endgamesTab.activeDrillState ?: return@launch
+                    if (cur.drillId != drill.id || cur.status != EndgameDrillStatus.OPPONENT_THINKING) return@launch
+                    val oppSan = drill.solutionMovesSan.getOrNull(nextPly) ?: return@launch
+                    val oppBoard = ChessBoard(cur.boardFen)
+                    val oppMove = oppBoard.moveSan(oppSan)
+                    if (oppMove != null) {
+                        soundPlayer.playMoveSound(oppMove, _uiState.value.settings.audioEnabled)
+                        val afterOppPly = nextPly + 1
+                        val finishedAfterOpp = afterOppPly >= drill.solutionMovesSan.size || oppBoard.isGameOver()
+                        if (finishedAfterOpp) {
+                            markEndgameSolved(drill.id)
+                        }
+                        val afterOppState = cur.copy(
+                            boardFen = oppBoard.fen(),
+                            currentPlyIndex = afterOppPly,
+                            playedMovesSan = cur.playedMovesSan + oppMove.san,
+                            lastMoveSquares = oppMove.from to oppMove.to,
+                            classificationBadge = null,
+                            status = if (finishedAfterOpp) EndgameDrillStatus.SOLVED else EndgameDrillStatus.READY,
+                            feedbackTitle = if (finishedAfterOpp) "Endgame #${drill.number} Mastered!" else "Your Turn",
+                            feedbackMessage = if (finishedAfterOpp) {
+                                "Opponent played ${oppMove.san}. Theoretical drill complete!"
+                            } else {
+                                "Opponent played ${oppMove.san}. Find the next accurate move!"
+                            }
+                        )
+                        _uiState.update { it.copy(endgamesTab = it.endgamesTab.copy(activeDrillState = afterOppState)) }
+                        applyEndgameToBoard(afterOppState)
+                    }
+                }
+            }
+        } else {
+            // Wrong / non-theoretical move: explain and keep board at active.boardFen for immediate retry
+            val wrongState = active.copy(
+                lastMoveSquares = moveObj.from to moveObj.to,
+                classificationBadge = moveObj.to to Classification.MISTAKE,
+                arrows = emptyList(),
+                status = EndgameDrillStatus.WRONG_MOVE,
+                feedbackTitle = "Try Again",
+                feedbackMessage = "${moveObj.san} misses the theoretical technique (${drill.goal.label}). Tap Hint or try another move on the board!"
+            )
+            _uiState.update { it.copy(endgamesTab = it.endgamesTab.copy(activeDrillState = wrongState)) }
+            applyEndgameToBoard(wrongState)
+        }
+    }
+
+    private fun handleEndgameSparringMove(
+        board: ChessBoard,
+        moveObj: ChessMove,
+        active: EndgameActiveDrillState,
+        drill: EndgameDrillItem
+    ) {
+        if (board.isGameOver()) {
+            val endMsg = when {
+                board.isCheckmate() -> "Checkmate with ${moveObj.san}! Endgame won!"
+                board.isStalemate() -> "Stalemate reached!"
+                else -> "Draw by rule!"
+            }
+            if ((board.isCheckmate() && drill.goal == EndgameGoal.WIN) ||
+                (!board.isCheckmate() && drill.goal == EndgameGoal.DRAW)
+            ) {
+                markEndgameSolved(drill.id)
+            }
+            val done = active.copy(
+                boardFen = board.fen(),
+                playedMovesSan = active.playedMovesSan + moveObj.san,
+                lastMoveSquares = moveObj.from to moveObj.to,
+                classificationBadge = moveObj.to to Classification.PERFECT,
+                status = EndgameDrillStatus.SOLVED,
+                isEngineEvaluating = false,
+                feedbackTitle = "Game Finished",
+                feedbackMessage = endMsg
+            )
+            _uiState.update { it.copy(endgamesTab = it.endgamesTab.copy(activeDrillState = done)) }
+            applyEndgameToBoard(done)
+            return
+        }
+
+        viewModelScope.launch {
+            val thinking = active.copy(
+                boardFen = board.fen(),
+                playedMovesSan = active.playedMovesSan + moveObj.san,
+                lastMoveSquares = moveObj.from to moveObj.to,
+                classificationBadge = null,
+                arrows = emptyList(),
+                status = EndgameDrillStatus.OPPONENT_THINKING,
+                isEngineEvaluating = true,
+                feedbackTitle = "Stockfish Thinking...",
+                feedbackMessage = "You played ${moveObj.san}. Stockfish is finding the toughest defense..."
+            )
+            _uiState.update { it.copy(endgamesTab = it.endgamesTab.copy(activeDrillState = thinking)) }
+            applyEndgameToBoard(thinking)
+
+            val eval = engineManager.evaluate("endgame_slot", board.fen(), 10, _uiState.value.settings.engineType)
+            delay(360)
+            val oppBoard = ChessBoard(board.fen())
+            val uci = eval.lines.firstOrNull()?.uciMove
+            val oppMove = if (uci != null) oppBoard.moveUci(uci) else oppBoard.legalMoves().firstOrNull()?.let { oppBoard.move(it.from, it.to, it.promotion) }
+            if (oppMove != null) {
+                soundPlayer.playMoveSound(oppMove, _uiState.value.settings.audioEnabled)
+                val oppOver = oppBoard.isGameOver()
+                val nextState = thinking.copy(
+                    boardFen = oppBoard.fen(),
+                    playedMovesSan = thinking.playedMovesSan + oppMove.san,
+                    lastMoveSquares = oppMove.from to oppMove.to,
+                    status = if (oppOver) EndgameDrillStatus.SOLVED else EndgameDrillStatus.SPARRING,
+                    isEngineEvaluating = false,
+                    feedbackTitle = if (oppOver) "Game Over" else "Your Turn (Sparring)",
+                    feedbackMessage = if (oppOver) {
+                        "Stockfish played ${oppMove.san} — game concluded."
+                    } else {
+                        "Stockfish played ${oppMove.san}. Continue playing!"
+                    }
+                )
+                _uiState.update { it.copy(endgamesTab = it.endgamesTab.copy(activeDrillState = nextState)) }
+                applyEndgameToBoard(nextState)
+            }
+        }
+    }
+
+    private fun markEndgameSolved(drillId: String) {
+        _uiState.update { state ->
+            state.copy(endgamesTab = state.endgamesTab.copy(solvedIds = state.endgamesTab.solvedIds + drillId))
+        }
+        viewModelScope.launch {
+            settingsDataStore.markEndgameSolved(drillId)
+        }
+    }
+
+    private fun applyEndgameToBoard(active: EndgameActiveDrillState) {
+        val board = ChessBoard(active.boardFen)
+        val drill = _uiState.value.endgamesTab.drills.firstOrNull { it.id == active.drillId }
+        _uiState.update { state ->
+            state.copy(
+                boardFen = active.boardFen,
+                turn = board.turn(),
+                flipped = active.flipped,
+                lastMoveSquares = active.lastMoveSquares,
+                selectedSquare = null,
+                legalDestinations = emptyMap(),
+                moveClassificationBadge = active.classificationBadge,
+                arrows = active.arrows,
+                whitePlayer = if (active.playerColor == PieceColor.WHITE) {
+                    PlayerInfo("You", "#${drill?.number ?: ""}")
+                } else {
+                    PlayerInfo("Theory / Stockfish", "")
+                },
+                blackPlayer = if (active.playerColor == PieceColor.BLACK) {
+                    PlayerInfo("You", "#${drill?.number ?: ""}")
+                } else {
+                    PlayerInfo("Theory / Stockfish", "")
+                }
+            )
+        }
+    }
+
+    // --- Practice Mode Methods ---
+
+    fun startPracticeSession(fromBeginning: Boolean = true) {
+        val fixer = _uiState.value.openingFixer
+        val lines = fixer.filteredMistakes
+            .ifEmpty { fixer.mistakeGroups }
+            .ifEmpty { listOf(DEMO_MISTAKE_GROUP) }
+        startPracticeLine(
+            mistake = lines[0],
+            lineIndex = 0,
+            totalLines = lines.size,
+            fromBeginning = fromBeginning,
+            linesList = lines
+        )
+    }
+
+    fun startPracticeLine(
+        mistake: OpeningMistakeGroup,
+        lineIndex: Int = 0,
+        totalLines: Int = 1,
+        fromBeginning: Boolean = true,
+        linesList: List<OpeningMistakeGroup> = listOf(mistake)
+    ) {
+        val targetMoves = mistake.moveHistorySan + listOf(mistake.bestMoveSan) + mistake.bestLinePvSan
+        val criticalPly = mistake.moveHistorySan.size
+
+        val initialBoardFen: String
+        val playedMoves: List<String>
+        val currentPly: Int
+        val status: PracticeStatus
+        val isOpponentThinking: Boolean
+        val title: String
+        val msg: String
+
+        if (fromBeginning) {
+            initialBoardFen = ChessBoard.DEFAULT_FEN
+            playedMoves = emptyList()
+            currentPly = 0
+            if (mistake.playerColor == PieceColor.WHITE) {
+                status = PracticeStatus.READY_TO_MOVE
+                isOpponentThinking = false
+                title = "Step 1: Open the Game"
+                val targetFirst = targetMoves.firstOrNull() ?: "e4"
+                msg = "You are White. Play $targetFirst to begin the ${mistake.openingName}."
+            } else {
+                status = PracticeStatus.OPPONENT_THINKING
+                isOpponentThinking = true
+                title = "Stockfish Opening..."
+                msg = "You are Black. Stockfish is making the first move of the ${mistake.openingName}..."
+            }
+        } else {
+            initialBoardFen = mistake.beforeFen
+            playedMoves = mistake.moveHistorySan
+            currentPly = criticalPly
+            status = PracticeStatus.READY_TO_MOVE
+            isOpponentThinking = false
+            title = "⚡ Critical Test Moment"
+            msg = "Move ${mistake.moveNumber}: You previously played ${mistake.playedSan}. Find the engine fix!"
+        }
+
+        val practice = OpeningPracticeState(
+            mistakeId = mistake.id,
+            lineIndex = lineIndex,
+            totalLines = totalLines,
+            startFromBeginning = fromBeginning,
+            playerColor = mistake.playerColor,
+            openingName = mistake.openingName,
+            boardFen = initialBoardFen,
+            targetMovesSan = targetMoves,
+            playedMovesSan = playedMoves,
+            currentPlyIndex = currentPly,
+            criticalPlyIndex = criticalPly,
+            status = status,
+            evalScoreCp = if (fromBeginning) 20 else mistake.evalBeforeWhiteCp,
+            feedbackClassification = null,
+            lastMoveSquares = if (!fromBeginning) mistake.opponentLastMoveSquares else null,
+            classificationBadge = null,
+            arrows = emptyList(),
+            feedbackTitle = title,
+            feedbackMessage = msg,
+            streak = _uiState.value.openingFixer.practiceState?.streak ?: 0,
+            linesMasteredCount = _uiState.value.openingFixer.practiceState?.linesMasteredCount ?: 0,
+            isEngineEvaluating = false,
+            isOpponentThinking = isOpponentThinking,
+            isSparring = false
+        )
+
+        _uiState.update {
+            it.copy(
+                activeTab = AppTab.FIXER,
+                openingFixer = it.openingFixer.copy(
+                    isPracticeModeActive = true,
+                    practiceState = practice,
+                    selectedMistakeId = mistake.id
+                )
+            )
+        }
+        applyPracticeToBoard(practice)
+
+        if (fromBeginning && mistake.playerColor == PieceColor.BLACK) {
+            triggerOpponentPracticeResponse(practice, mistake)
+        }
+    }
+
+    fun exitPracticeMode() {
+        _uiState.update {
+            it.copy(
+                openingFixer = it.openingFixer.copy(
+                    isPracticeModeActive = false,
+                    practiceState = null
+                )
+            )
+        }
+        val activeDrill = _uiState.value.openingFixer.drillState
+        val activeMistake = _uiState.value.openingFixer.mistakeGroups.firstOrNull { it.id == _uiState.value.openingFixer.selectedMistakeId }
+        if (activeDrill != null && activeMistake != null) {
+            applyDrillToBoard(activeDrill, activeMistake)
+        } else {
+            syncBoardToNode(moveTree.currentNode, playSound = false)
+        }
+    }
+
+    fun retryPracticeLine() {
+        val current = _uiState.value.openingFixer.practiceState ?: return
+        val mistake = _uiState.value.openingFixer.mistakeGroups.firstOrNull { it.id == current.mistakeId } ?: DEMO_MISTAKE_GROUP
+        val lines = _uiState.value.openingFixer.filteredMistakes
+            .ifEmpty { _uiState.value.openingFixer.mistakeGroups }
+            .ifEmpty { listOf(DEMO_MISTAKE_GROUP) }
+        startPracticeLine(
+            mistake = mistake,
+            lineIndex = current.lineIndex,
+            totalLines = current.totalLines,
+            fromBeginning = current.startFromBeginning,
+            linesList = lines
+        )
+    }
+
+    fun togglePracticeStartMode() {
+        val current = _uiState.value.openingFixer.practiceState ?: return
+        val mistake = _uiState.value.openingFixer.mistakeGroups.firstOrNull { it.id == current.mistakeId } ?: DEMO_MISTAKE_GROUP
+        val lines = _uiState.value.openingFixer.filteredMistakes
+            .ifEmpty { _uiState.value.openingFixer.mistakeGroups }
+            .ifEmpty { listOf(DEMO_MISTAKE_GROUP) }
+        startPracticeLine(
+            mistake = mistake,
+            lineIndex = current.lineIndex,
+            totalLines = current.totalLines,
+            fromBeginning = !current.startFromBeginning,
+            linesList = lines
+        )
+    }
+
+    fun nextPracticeLine() {
+        val current = _uiState.value.openingFixer.practiceState ?: return
+        val lines = _uiState.value.openingFixer.filteredMistakes
+            .ifEmpty { _uiState.value.openingFixer.mistakeGroups }
+            .ifEmpty { listOf(DEMO_MISTAKE_GROUP) }
+        val nextIdx = current.lineIndex + 1
+        if (nextIdx < lines.size) {
+            startPracticeLine(
+                mistake = lines[nextIdx],
+                lineIndex = nextIdx,
+                totalLines = lines.size,
+                fromBeginning = current.startFromBeginning,
+                linesList = lines
+            )
+        } else {
+            val completePractice = current.copy(
+                status = PracticeStatus.SESSION_COMPLETE,
+                feedbackTitle = "Practice Session Complete! 🏆",
+                feedbackMessage = "You mastered ${current.linesMasteredCount} of ${lines.size} opening mistake lines!"
+            )
+            _uiState.update { it.copy(openingFixer = it.openingFixer.copy(practiceState = completePractice)) }
+        }
+    }
+
+    fun startPracticeSparring() {
+        val current = _uiState.value.openingFixer.practiceState ?: return
+        val mistake = _uiState.value.openingFixer.mistakeGroups.firstOrNull { it.id == current.mistakeId } ?: DEMO_MISTAKE_GROUP
+        val sparPractice = current.copy(
+            isSparring = true,
+            status = PracticeStatus.OPPONENT_THINKING,
+            isOpponentThinking = true,
+            feedbackTitle = "Stockfish Calculating...",
+            feedbackMessage = "Engine is responding to your opening move..."
+        )
+        _uiState.update { it.copy(openingFixer = it.openingFixer.copy(practiceState = sparPractice)) }
+        triggerOpponentPracticeResponse(sparPractice, mistake)
+    }
+
+    fun showPracticeHint() {
+        val current = _uiState.value.openingFixer.practiceState ?: return
+        val mistake = _uiState.value.openingFixer.mistakeGroups.firstOrNull { it.id == current.mistakeId } ?: DEMO_MISTAKE_GROUP
+        val isCritical = current.currentPlyIndex == current.criticalPlyIndex
+        val targetSan = if (isCritical) mistake.bestMoveSan else current.targetMovesSan.getOrNull(current.currentPlyIndex) ?: mistake.bestMoveSan
+
+        val board = ChessBoard(current.boardFen)
+        val moveObj = board.legalMoves().firstOrNull { it.san == targetSan }
+        val arrow = if (moveObj != null) listOf(moveObj.from to moveObj.to) else emptyList()
+        val updated = current.copy(
+            arrows = arrow,
+            hintMoveSan = targetSan,
+            feedbackMessage = "Hint: Look for $targetSan! Play to ${moveObj?.to?.uppercase() ?: targetSan}."
+        )
+        _uiState.update { it.copy(openingFixer = it.openingFixer.copy(practiceState = updated)) }
+        applyPracticeToBoard(updated)
+    }
+
+    private fun executeFixerPracticeMove(from: String, to: String, promotion: PieceType?) {
+        val state = _uiState.value
+        val practice = state.openingFixer.practiceState ?: return
+        if (practice.status == PracticeStatus.OPPONENT_THINKING || practice.isOpponentThinking) return
+        if (practice.status == PracticeStatus.SESSION_COMPLETE) return
+
+        val board = ChessBoard(practice.boardFen)
+        val moveObj = board.move(from, to, promotion) ?: return
+        soundPlayer.playMoveSound(moveObj, state.settings.audioEnabled)
+
+        val playedSan = moveObj.san
+        val playedUci = buildString {
+            append(moveObj.from)
+            append(moveObj.to)
+            if (moveObj.promotion != null) append(moveObj.promotion.code)
+        }
+        val mistake = state.openingFixer.mistakeGroups.firstOrNull { it.id == practice.mistakeId } ?: DEMO_MISTAKE_GROUP
+
+        if (practice.isSparring) {
+            handlePracticeSparringMove(board, moveObj, practice, mistake)
+            return
+        }
+
+        val isCritical = (practice.currentPlyIndex == practice.criticalPlyIndex)
+        val expectedSan = practice.targetMovesSan.getOrNull(practice.currentPlyIndex)
+
+        if (isCritical) {
+            val altLoss = mistake.topMovesLossCp[playedUci]
+            val isTopFix = (playedSan == mistake.bestMoveSan || playedUci == mistake.bestMoveUci)
+            val isStrongAlternative = altLoss != null && altLoss <= 30
+            val isOriginalMistake = (playedSan == mistake.playedSan || playedUci == mistake.playedUci)
+
+            if (isTopFix || isStrongAlternative) {
+                val badge = if (isTopFix) Classification.PERFECT else Classification.EXCELLENT
+                val feedback = if (isTopFix) {
+                    "Mastered! ${moveObj.san} is the top engine fix (${OpeningFixerAnalyzer.formatCpFromWhite(mistake.evalBeforeWhiteCp)}). Great job fixing your opening mistake!"
+                } else {
+                    "Strong move! ${moveObj.san} is nearly equal to ${mistake.bestMoveSan}."
+                }
+                val newFixed = state.openingFixer.fixedIds + mistake.id
+                val newStreak = practice.streak + 1
+                val newMastered = practice.linesMasteredCount + 1
+                val updatedPractice = practice.copy(
+                    boardFen = board.fen(),
+                    playedMovesSan = practice.playedMovesSan + playedSan,
+                    currentPlyIndex = practice.currentPlyIndex + 1,
+                    status = PracticeStatus.LINE_MASTERED,
+                    feedbackClassification = badge,
+                    lastMoveSquares = moveObj.from to moveObj.to,
+                    classificationBadge = moveObj.to to badge,
+                    arrows = emptyList(),
+                    evalScoreCp = mistake.evalBeforeWhiteCp,
+                    feedbackTitle = "Line Mastered! 🎉",
+                    feedbackMessage = feedback,
+                    streak = newStreak,
+                    linesMasteredCount = newMastered
+                )
+                _uiState.update {
+                    it.copy(
+                        openingFixer = it.openingFixer.copy(
+                            practiceState = updatedPractice,
+                            fixedIds = newFixed
+                        )
+                    )
+                }
+                applyPracticeToBoard(updatedPractice)
+            } else if (isOriginalMistake) {
+                val updatedPractice = practice.copy(
+                    boardFen = board.fen(),
+                    status = PracticeStatus.ORIGINAL_MISTAKE,
+                    feedbackClassification = mistake.severity.classification,
+                    lastMoveSquares = moveObj.from to moveObj.to,
+                    classificationBadge = moveObj.to to mistake.severity.classification,
+                    arrows = emptyList(),
+                    evalScoreCp = mistake.evalAfterWhiteCp,
+                    feedbackTitle = "Original Mistake",
+                    feedbackMessage = "You played ${moveObj.san} in your game (${OpeningFixerAnalyzer.formatLossPawns(mistake.evalLossCp)}). Try again or tap Hint!"
+                )
+                _uiState.update { it.copy(openingFixer = it.openingFixer.copy(practiceState = updatedPractice)) }
+                applyPracticeToBoard(updatedPractice)
+            } else {
+                evaluateUnknownPracticeMove(board, moveObj, practice, mistake, isCritical = true)
+            }
+        } else {
+            val isTargetMove = expectedSan != null && playedSan == expectedSan
+            if (isTargetMove) {
+                val updatedPractice = practice.copy(
+                    boardFen = board.fen(),
+                    playedMovesSan = practice.playedMovesSan + playedSan,
+                    currentPlyIndex = practice.currentPlyIndex + 1,
+                    status = PracticeStatus.OPPONENT_THINKING,
+                    isOpponentThinking = true,
+                    feedbackClassification = Classification.THEORY,
+                    lastMoveSquares = moveObj.from to moveObj.to,
+                    classificationBadge = moveObj.to to Classification.THEORY,
+                    arrows = emptyList(),
+                    feedbackTitle = "Theory Move",
+                    feedbackMessage = "${moveObj.san} is standard opening theory."
+                )
+                _uiState.update { it.copy(openingFixer = it.openingFixer.copy(practiceState = updatedPractice)) }
+                applyPracticeToBoard(updatedPractice)
+                triggerOpponentPracticeResponse(updatedPractice, mistake)
+            } else {
+                evaluateUnknownPracticeMove(board, moveObj, practice, mistake, isCritical = false)
+            }
+        }
+    }
+
+    private fun triggerOpponentPracticeResponse(practice: OpeningPracticeState, mistake: OpeningMistakeGroup) {
+        viewModelScope.launch {
+            delay(420)
+            val current = _uiState.value.openingFixer.practiceState ?: return@launch
+            if (current.status != PracticeStatus.OPPONENT_THINKING && !current.isOpponentThinking) return@launch
+
+            val oppExpectedSan = current.targetMovesSan.getOrNull(current.currentPlyIndex)
+            val board = ChessBoard(current.boardFen)
+            val oppMoveObj = if (oppExpectedSan != null) {
+                board.moveSan(oppExpectedSan)
+            } else {
+                val eval = engineManager.evaluate("practice_slot", board.fen(), 10, _uiState.value.settings.engineType)
+                val uci = eval.lines.firstOrNull()?.uciMove
+                if (uci != null) board.moveUci(uci) else board.legalMoves().firstOrNull()?.let { board.move(it.from, it.to, it.promotion) }
+            }
+
+            if (oppMoveObj != null) {
+                soundPlayer.playMoveSound(oppMoveObj, _uiState.value.settings.audioEnabled)
+                val nextPly = current.currentPlyIndex + 1
+                val nextIsCritical = (nextPly == current.criticalPlyIndex)
+                val updated = current.copy(
+                    boardFen = board.fen(),
+                    playedMovesSan = current.playedMovesSan + oppMoveObj.san,
+                    currentPlyIndex = nextPly,
+                    status = PracticeStatus.READY_TO_MOVE,
+                    isOpponentThinking = false,
+                    lastMoveSquares = oppMoveObj.from to oppMoveObj.to,
+                    classificationBadge = null,
+                    arrows = emptyList(),
+                    feedbackTitle = if (nextIsCritical) "⚡ Critical Moment Ahead!" else "Your Turn",
+                    feedbackMessage = if (nextIsCritical) {
+                        "Opponent played ${oppMoveObj.san}. Move ${mistake.moveNumber}: You blundered here in your games. Play the engine fix!"
+                    } else {
+                        "Opponent played ${oppMoveObj.san}. Continue the opening line."
+                    }
+                )
+                _uiState.update { it.copy(openingFixer = it.openingFixer.copy(practiceState = updated)) }
+                applyPracticeToBoard(updated)
+            }
+        }
+    }
+
+    private fun evaluateUnknownPracticeMove(
+        board: ChessBoard,
+        moveObj: ChessMove,
+        practice: OpeningPracticeState,
+        mistake: OpeningMistakeGroup,
+        isCritical: Boolean
+    ) {
+        val moveSan = moveObj.san
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    openingFixer = it.openingFixer.copy(
+                        practiceState = practice.copy(
+                            boardFen = board.fen(),
+                            lastMoveSquares = moveObj.from to moveObj.to,
+                            isEngineEvaluating = true
+                        )
+                    )
+                )
+            }
+            val evalRes = engineManager.evaluate(
+                slotId = "practice_slot",
+                fen = board.fen(),
+                targetDepth = 10,
+                preferredEngine = _uiState.value.settings.engineType
+            )
+            val score = evalRes.lines.firstOrNull()?.score ?: 0
+            val evalLoss = if (practice.playerColor == PieceColor.WHITE) {
+                (mistake.evalBeforeWhiteCp - score).coerceAtLeast(0)
+            } else {
+                (score - mistake.evalBeforeWhiteCp).coerceAtLeast(0)
+            }
+            val classification = when {
+                evalLoss <= 25 -> Classification.EXCELLENT
+                evalLoss <= 55 -> Classification.GOOD
+                evalLoss <= 130 -> Classification.INACCURACY
+                evalLoss <= 250 -> Classification.MISTAKE
+                else -> Classification.BLUNDER
+            }
+            val isBlunderOrMistake = evalLoss >= 80
+            val targetExpected = practice.targetMovesSan.getOrNull(practice.currentPlyIndex) ?: mistake.bestMoveSan
+            val updated = practice.copy(
+                boardFen = board.fen(),
+                status = if (isBlunderOrMistake) PracticeStatus.WRONG_MOVE else PracticeStatus.READY_TO_MOVE,
+                feedbackClassification = classification,
+                lastMoveSquares = moveObj.from to moveObj.to,
+                classificationBadge = moveObj.to to classification,
+                arrows = emptyList(),
+                evalScoreCp = score,
+                feedbackTitle = if (isBlunderOrMistake) "${classification.type.replaceFirstChar { it.uppercase() }}!" else "Playable Alternative",
+                feedbackMessage = if (isBlunderOrMistake) {
+                    "$moveSan drops ${OpeningFixerAnalyzer.formatLossPawns(evalLoss)}. The top move was $targetExpected. Tap Retry or Hint!"
+                } else {
+                    "$moveSan is playable, but target theory recommends $targetExpected."
+                },
+                isEngineEvaluating = false
+            )
+            _uiState.update { it.copy(openingFixer = it.openingFixer.copy(practiceState = updated)) }
+            applyPracticeToBoard(updated)
+        }
+    }
+
+    private fun handlePracticeSparringMove(
+        board: ChessBoard,
+        moveObj: ChessMove,
+        practice: OpeningPracticeState,
+        mistake: OpeningMistakeGroup
+    ) {
+        viewModelScope.launch {
+            val eval = engineManager.evaluate("practice_slot", board.fen(), 10, _uiState.value.settings.engineType)
+            val score = eval.lines.firstOrNull()?.score ?: 0
+            val updated = practice.copy(
+                boardFen = board.fen(),
+                playedMovesSan = practice.playedMovesSan + moveObj.san,
+                status = PracticeStatus.OPPONENT_THINKING,
+                isOpponentThinking = true,
+                evalScoreCp = score,
+                lastMoveSquares = moveObj.from to moveObj.to,
+                classificationBadge = moveObj.to to Classification.PERFECT,
+                arrows = emptyList(),
+                feedbackTitle = "Stockfish Calculating...",
+                feedbackMessage = "You played ${moveObj.san} (${OpeningFixerAnalyzer.formatCpFromWhite(score)}). Stockfish is choosing its reply..."
+            )
+            _uiState.update { it.copy(openingFixer = it.openingFixer.copy(practiceState = updated)) }
+            applyPracticeToBoard(updated)
+
+            delay(480)
+            val oppBoard = ChessBoard(board.fen())
+            val oppUci = eval.lines.firstOrNull()?.uciMove
+            val oppMoveObj = if (oppUci != null) oppBoard.moveUci(oppUci) else oppBoard.legalMoves().firstOrNull()?.let { oppBoard.move(it.from, it.to, it.promotion) }
+            if (oppMoveObj != null) {
+                soundPlayer.playMoveSound(oppMoveObj, _uiState.value.settings.audioEnabled)
+                val oppEval = engineManager.evaluate("practice_slot", oppBoard.fen(), 10, _uiState.value.settings.engineType)
+                val oppScore = oppEval.lines.firstOrNull()?.score ?: 0
+                val sparState = updated.copy(
+                    boardFen = oppBoard.fen(),
+                    playedMovesSan = updated.playedMovesSan + oppMoveObj.san,
+                    status = PracticeStatus.SPARRING,
+                    isOpponentThinking = false,
+                    evalScoreCp = oppScore,
+                    lastMoveSquares = oppMoveObj.from to oppMoveObj.to,
+                    classificationBadge = null,
+                    feedbackTitle = "Your Turn",
+                    feedbackMessage = "Stockfish played ${oppMoveObj.san}. Continue sparring!"
+                )
+                _uiState.update { it.copy(openingFixer = it.openingFixer.copy(practiceState = sparState)) }
+                applyPracticeToBoard(sparState)
+            }
+        }
+    }
+
+    private fun applyPracticeToBoard(practice: OpeningPracticeState) {
+        val board = ChessBoard(practice.boardFen)
+        val evalBar = EvalBarUiState(
+            evalScore = practice.evalScoreCp,
+            evalType = if (kotlin.math.abs(practice.evalScoreCp) >= 9000) "mate" else "cp",
+            mateForBlack = practice.evalScoreCp <= -9000
+        )
+        val fixer = _uiState.value.openingFixer
+        val isUserWhite = (practice.playerColor == PieceColor.WHITE)
+
+        val userPlayerInfo = PlayerInfo(
+            name = fixer.username.trim().ifBlank { "You" },
+            elo = "Practicing",
+            avatarUrl = findAvatar(fixer.avatarMap, fixer.username.trim())
+        )
+        val enginePlayerInfo = PlayerInfo(
+            name = "Stockfish 17 Lite",
+            elo = "3500",
+            avatarUrl = null
+        )
+
+        val whitePlayerInfo = if (isUserWhite) userPlayerInfo else enginePlayerInfo
+        val blackPlayerInfo = if (isUserWhite) enginePlayerInfo else userPlayerInfo
+
+        val activeTurn = board.turn()
+        val practiceClocks = ClockUiState(
+            whiteTime = if (activeTurn == PieceColor.WHITE) "Turn" else "--:--",
+            blackTime = if (activeTurn == PieceColor.BLACK) "Turn" else "--:--",
+            activeTurn = activeTurn
+        )
+
+        _uiState.update { state ->
+            state.copy(
+                boardFen = practice.boardFen,
+                turn = board.turn(),
+                flipped = practice.playerColor == PieceColor.BLACK,
+                lastMoveSquares = practice.lastMoveSquares,
+                selectedSquare = null,
+                legalDestinations = emptyMap(),
+                moveClassificationBadge = practice.classificationBadge,
+                markedSquares = emptySet(),
+                arrows = practice.arrows,
+                whitePlayer = whitePlayerInfo,
+                blackPlayer = blackPlayerInfo,
+                clocks = practiceClocks,
+                evalBar = evalBar
+            )
+        }
+    }
+
+    private fun executeFixerDrillMove(from: String, to: String, promotion: PieceType?) {
+        val state = _uiState.value
+        val mistake = state.openingFixer.mistakeGroups.firstOrNull { it.id == state.openingFixer.selectedMistakeId } ?: return
+        val board = ChessBoard(state.boardFen)
+        val moved = board.move(from, to, promotion) ?: return
+        soundPlayer.playMoveSound(moved, state.settings.audioEnabled)
+
+        val playedUci = buildString {
+            append(moved.from)
+            append(moved.to)
+            if (moved.promotion != null) append(moved.promotion.code)
+        }
+
+        val altLoss = mistake.topMovesLossCp[playedUci]
+        val lineText = if (mistake.bestLinePvSan.isNotEmpty()) {
+            " Line: ${mistake.bestLinePvSan.joinToString(" ")}"
+        } else ""
+
+        val (status, badge, feedback, isFixed) = when {
+            playedUci == mistake.bestMoveUci -> Quad(
+                DrillFeedbackStatus.FIXED,
+                Classification.PERFECT,
+                "Fixed! ${moved.san} is the top engine move.${lineText}",
+                true
+            )
+            altLoss != null && altLoss <= 30 -> Quad(
+                DrillFeedbackStatus.FIXED,
+                Classification.EXCELLENT,
+                "Strong fix! ${moved.san} is nearly equal to ${mistake.bestMoveSan}.",
+                true
+            )
+            playedUci == mistake.playedUci -> Quad(
+                DrillFeedbackStatus.ORIGINAL_MISTAKE,
+                mistake.severity.classification,
+                "That's the ${mistake.severity.label.lowercase()} from your game (${OpeningFixerAnalyzer.formatLossPawns(mistake.evalLossCp)}). Tap Retry or Hint!",
+                false
+            )
+            else -> Quad(
+                DrillFeedbackStatus.WRONG_MOVE,
+                Classification.INACCURACY,
+                "${moved.san} isn't the strongest here. Tap Retry or Hint to find the fix!",
+                false
+            )
+        }
+
+        val updatedDrill = OpeningDrillState(
+            mistakeId = mistake.id,
+            boardFen = board.fen(),
+            flipped = mistake.playerColor == PieceColor.BLACK,
+            lastMoveSquares = moved.from to moved.to,
+            classificationBadge = moved.to to badge,
+            arrows = emptyList(),
+            status = status,
+            feedbackMessage = feedback,
+            attemptedMoveSan = moved.san
+        )
+
+        _uiState.update { s ->
+            val newFixed = if (isFixed) s.openingFixer.fixedIds + mistake.id else s.openingFixer.fixedIds
+            s.copy(
+                openingFixer = s.openingFixer.copy(
+                    drillState = updatedDrill,
+                    fixedIds = newFixed
+                )
+            )
+        }
+        val evalCp = if (isFixed) mistake.evalBeforeWhiteCp else mistake.evalAfterWhiteCp
+        applyDrillToBoard(updatedDrill, mistake, evalWhiteCp = evalCp)
+    }
+
+    private fun buildInitialDrillState(mistake: OpeningMistakeGroup): OpeningDrillState {
+        return OpeningDrillState(
+            mistakeId = mistake.id,
+            boardFen = mistake.beforeFen,
+            flipped = mistake.playerColor == PieceColor.BLACK,
+            lastMoveSquares = mistake.opponentLastMoveSquares,
+            classificationBadge = null,
+            arrows = emptyList(),
+            status = DrillFeedbackStatus.PROMPT,
+            feedbackMessage = "Move ${mistake.moveNumber}: You played ${mistake.playedSan} (${OpeningFixerAnalyzer.formatLossPawns(mistake.evalLossCp)}). Play the fix on the board!"
+        )
+    }
+
+    private fun applyDrillToBoard(
+        drill: OpeningDrillState,
+        mistake: OpeningMistakeGroup? = _uiState.value.openingFixer.mistakeGroups.firstOrNull { it.id == drill.mistakeId },
+        evalWhiteCp: Int = mistake?.evalBeforeWhiteCp ?: 0,
+        occurrenceIndex: Int = _uiState.value.openingFixer.selectedOccurrenceIndex
+    ) {
+        val board = ChessBoard(drill.boardFen)
+        val evalBar = EvalBarUiState(
+            evalScore = evalWhiteCp,
+            evalType = if (kotlin.math.abs(evalWhiteCp) >= 9000) "mate" else "cp",
+            mateForBlack = evalWhiteCp <= -9000
+        )
+        val fixer = _uiState.value.openingFixer
+        val occurrence = mistake?.occurrences?.getOrNull(occurrenceIndex)
+            ?: mistake?.occurrences?.firstOrNull()
+
+        val whitePlayerInfo = if (occurrence != null) {
+            PlayerInfo(
+                name = occurrence.whiteName,
+                elo = occurrence.whiteRating.takeIf { it > 0 }?.toString() ?: "Unrated",
+                avatarUrl = findAvatar(fixer.avatarMap, occurrence.whiteName)
+            )
+        } else {
+            _uiState.value.whitePlayer
+        }
+        val blackPlayerInfo = if (occurrence != null) {
+            PlayerInfo(
+                name = occurrence.blackName,
+                elo = occurrence.blackRating.takeIf { it > 0 }?.toString() ?: "Unrated",
+                avatarUrl = findAvatar(fixer.avatarMap, occurrence.blackName)
+            )
+        } else {
+            _uiState.value.blackPlayer
+        }
+
+        val drillClocks = if (occurrence != null) {
+            computeDrillClocks(occurrence.pgn, occurrence.plyIndex, board.turn())
+        } else {
+            ClockUiState(activeTurn = board.turn())
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                boardFen = drill.boardFen,
+                turn = board.turn(),
+                flipped = drill.flipped,
+                lastMoveSquares = drill.lastMoveSquares,
+                selectedSquare = null,
+                legalDestinations = emptyMap(),
+                moveClassificationBadge = drill.classificationBadge,
+                markedSquares = emptySet(),
+                arrows = drill.arrows,
+                whitePlayer = whitePlayerInfo,
+                blackPlayer = blackPlayerInfo,
+                clocks = drillClocks,
+                evalBar = evalBar
+            )
+        }
+    }
+
+    private fun computeDrillClocks(pgn: String, plyIndex: Int, activeTurn: PieceColor): ClockUiState {
+        val initialRaw = extractTimeControlBaseClock(pgn)
+        val clockMap = ChessBoard.extractClockMap(pgn)
+        var whiteRaw: String? = null
+        var blackRaw: String? = null
+        for (i in (plyIndex - 1) downTo 0) {
+            val clk = clockMap[i] ?: continue
+            val isWhiteMove = (i % 2 == 0)
+            if (isWhiteMove && whiteRaw == null) whiteRaw = clk
+            if (!isWhiteMove && blackRaw == null) blackRaw = clk
+            if (whiteRaw != null && blackRaw != null) break
+        }
+        if (whiteRaw == null) whiteRaw = initialRaw
+        if (blackRaw == null) blackRaw = initialRaw
+        val wSecs = whiteRaw?.let { parseClockSeconds(it) }
+        val bSecs = blackRaw?.let { parseClockSeconds(it) }
+        return ClockUiState(
+            whiteTime = whiteRaw?.let { formatClock(it) } ?: "--:--",
+            blackTime = blackRaw?.let { formatClock(it) } ?: "--:--",
+            whiteLowTime = wSecs != null && wSecs < 10,
+            blackLowTime = bSecs != null && bSecs < 10,
+            activeTurn = activeTurn
+        )
+    }
+
+    private fun findAvatar(avatarMap: Map<String, String>, username: String): String? {
+        avatarMap[username]?.let { return it }
+        return avatarMap.entries.firstOrNull { it.key.equals(username, ignoreCase = true) }?.value
+    }
+
+    private fun fetchAvatarsForFixer(username: String, mistakeGroups: List<OpeningMistakeGroup>) {
+        val playersToFetch = buildList {
+            add(username)
+            for (group in mistakeGroups) {
+                for (occ in group.occurrences) {
+                    add(occ.whiteName)
+                    add(occ.blackName)
+                }
+            }
+        }.distinctBy { it.lowercase() }
+
+        viewModelScope.launch {
+            for (player in playersToFetch) {
+                if (findAvatar(_uiState.value.openingFixer.avatarMap, player) != null) continue
+                val url = repository.getCachedAvatar(player) ?: repository.fetchChessComAvatar(player)
+                if (url != null) {
+                    _uiState.update { state ->
+                        val updatedMap = state.openingFixer.avatarMap + (player to url)
+                        state.copy(
+                            openingFixer = state.openingFixer.copy(avatarMap = updatedMap)
+                        )
+                    }
+                    val current = _uiState.value
+                    if (current.activeTab == AppTab.FIXER && current.openingFixer.drillState != null) {
+                        val updatedWhite = current.whitePlayer.copy(
+                            avatarUrl = current.whitePlayer.avatarUrl
+                                ?: findAvatar(_uiState.value.openingFixer.avatarMap, current.whitePlayer.name)
+                        )
+                        val updatedBlack = current.blackPlayer.copy(
+                            avatarUrl = current.blackPlayer.avatarUrl
+                                ?: findAvatar(_uiState.value.openingFixer.avatarMap, current.blackPlayer.name)
+                        )
+                        _uiState.update { it.copy(whitePlayer = updatedWhite, blackPlayer = updatedBlack) }
+                    }
+                }
+            }
+        }
+    }
+
+    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
     fun getExportPgn(): String {
         val raw = currentGame.pgn.trim()
         if (raw.isNotBlank()) return raw
@@ -1030,6 +2626,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         super.onCleared()
         analysisCancelled.set(true)
+        fixerCancelled.set(true)
         engineManager.terminateAll()
         soundPlayer.release()
     }

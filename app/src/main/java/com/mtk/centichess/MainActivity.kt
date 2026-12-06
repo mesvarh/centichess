@@ -20,6 +20,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -43,7 +44,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material3.Icon
@@ -85,9 +89,12 @@ import com.mtk.centichess.ui.MainViewModel
 import com.mtk.centichess.ui.components.AnalysisOverlay
 import com.mtk.centichess.ui.components.ChessboardView
 import com.mtk.centichess.ui.components.ControlsBar
+import com.mtk.centichess.ui.components.EndgamesTab
 import com.mtk.centichess.ui.components.EvaluationBarView
 import com.mtk.centichess.ui.components.GamesTab
 import com.mtk.centichess.ui.components.MovesTab
+import com.mtk.centichess.ui.components.OpeningFixerTab
+import com.mtk.centichess.ui.components.OpeningsTab
 import com.mtk.centichess.ui.components.PlayerNameplate
 import com.mtk.centichess.ui.components.ReportTab
 import com.mtk.centichess.ui.components.SettingsTab
@@ -137,8 +144,11 @@ fun CentichessApp(
         }
     }
 
-    // Return to Report tab when pressing system Back from secondary tabs
-    BackHandler(enabled = uiState.activeTab != AppTab.REPORT) {
+    // Close active Endgame drill first, or return to Report tab when pressing system Back from secondary tabs
+    BackHandler(enabled = uiState.activeTab == AppTab.ENDGAMES && uiState.endgamesTab.activeDrillState != null) {
+        viewModel.closeEndgameDrill()
+    }
+    BackHandler(enabled = uiState.activeTab != AppTab.REPORT && !(uiState.activeTab == AppTab.ENDGAMES && uiState.endgamesTab.activeDrillState != null)) {
         viewModel.selectTab(AppTab.REPORT)
     }
 
@@ -476,13 +486,15 @@ private fun SidebarPane(
             .border(1.dp, CentichessColors.BorderSubtle, RoundedCornerShape(10.dp))
             .testTag("sidebar_pane")
     ) {
-        // 4-Tab Bar (Report, Moves, Games, Settings)
+        // Scrollable Section Tab Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(CentichessColors.SidebarBase)
-                .padding(horizontal = 6.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 6.dp, vertical = 6.dp)
+                .testTag("section_tab_bar"),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             AppTab.entries.forEach { tab ->
                 val selected = uiState.activeTab == tab
@@ -490,15 +502,19 @@ private fun SidebarPane(
                     AppTab.REPORT -> Icons.Filled.Analytics
                     AppTab.MOVES -> Icons.AutoMirrored.Filled.List
                     AppTab.GAMES -> Icons.Filled.SportsEsports
+                    AppTab.FIXER -> Icons.Filled.AutoFixHigh
+                    AppTab.OPENINGS -> Icons.Filled.MenuBook
+                    AppTab.ENDGAMES -> Icons.Filled.EmojiEvents
                     AppTab.SETTINGS -> Icons.Filled.Settings
                 }
                 Column(
                     modifier = Modifier
-                        .weight(1f)
+                        .widthIn(min = 68.dp)
                         .height(48.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(if (selected) CentichessColors.SidebarInnerBase else CentichessColors.TurnBg)
                         .clickable { viewModel.selectTab(tab) }
+                        .padding(horizontal = 10.dp)
                         .testTag("tab_button_${tab.label.lowercase()}"),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
@@ -513,7 +529,9 @@ private fun SidebarPane(
                         text = tab.label,
                         style = MaterialTheme.typography.labelSmall,
                         color = if (selected) CentichessColors.TextPrimary else CentichessColors.TextSecondary,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -567,7 +585,60 @@ private fun SidebarPane(
                             onPgnTextChange = viewModel::updatePgnInputText,
                             onLoadPgn = viewModel::loadAndAnalyzePgn,
                             onSelectGame = viewModel::selectAndAnalyzeGame,
-                            onLoadMore = viewModel::loadMoreGames
+                            onLoadMore = viewModel::loadMoreGames,
+                            onCopyPgn = viewModel::copyGamePgn
+                        )
+                    }
+                    AppTab.FIXER -> {
+                        OpeningFixerTab(
+                            state = uiState.openingFixer,
+                            onSelectPlatform = viewModel::setFixerPlatform,
+                            onUsernameChange = viewModel::setFixerUsername,
+                            onSelectDepth = viewModel::setFixerDepth,
+                            onScanClick = viewModel::scanOpeningMistakes,
+                            onCancelScan = viewModel::cancelOpeningScan,
+                            onSelectColorFilter = viewModel::setFixerColorFilter,
+                            onSelectSort = viewModel::setFixerSort,
+                            onToggleRepertoire = viewModel::toggleFixerRepertoireBreakdown,
+                            onSelectMistake = viewModel::selectMistakeForDrill,
+                            onSelectOccurrence = viewModel::selectMistakeOccurrence,
+                            onHintClick = viewModel::showFixerHint,
+                            onRevealClick = viewModel::revealFixerSolution,
+                            onRetryClick = viewModel::retryFixerDrill,
+                            onNextClick = viewModel::drillNextMistake,
+                            onOpenGameClick = viewModel::openMistakeGame,
+                            onCopyGamePgn = viewModel::copyMistakeGamePgn,
+                            onStartPracticeSession = viewModel::startPracticeSession,
+                            onStartPracticeLine = { mistake, fromBeginning -> viewModel.startPracticeLine(mistake = mistake, fromBeginning = fromBeginning) },
+                            onExitPractice = viewModel::exitPracticeMode,
+                            onTogglePracticeMode = viewModel::togglePracticeStartMode,
+                            onRetryPracticeLine = viewModel::retryPracticeLine,
+                            onNextPracticeLine = viewModel::nextPracticeLine,
+                            onStartSparring = viewModel::startPracticeSparring,
+                            onPracticeHint = viewModel::showPracticeHint
+                        )
+                    }
+                    AppTab.OPENINGS -> {
+                        OpeningsTab(
+                            state = uiState.openingsTab,
+                            onSearchQueryChange = viewModel::updateOpeningsSearchQuery,
+                            onSelectCategory = viewModel::selectOpeningsCategory,
+                            onLoadVariation = viewModel::loadOpeningVariation
+                        )
+                    }
+                    AppTab.ENDGAMES -> {
+                        EndgamesTab(
+                            state = uiState.endgamesTab,
+                            onSearchQueryChange = viewModel::updateEndgamesSearchQuery,
+                            onSelectChapter = viewModel::selectEndgameChapter,
+                            onSelectStatusFilter = viewModel::selectEndgameStatusFilter,
+                            onSelectDrill = viewModel::startEndgameDrill,
+                            onCloseDrill = viewModel::closeEndgameDrill,
+                            onHintClick = viewModel::showEndgameHint,
+                            onRevealClick = viewModel::revealEndgameSolution,
+                            onRetryClick = viewModel::retryEndgameDrill,
+                            onNextClick = viewModel::nextEndgameDrill,
+                            onStartSparring = viewModel::startEndgameSparring
                         )
                     }
                     AppTab.SETTINGS -> {
