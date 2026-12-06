@@ -42,7 +42,6 @@ android {
             )
         }
         debug {
-            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
