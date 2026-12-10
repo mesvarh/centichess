@@ -1,6 +1,6 @@
 # Centichess (Android)
 
-Centichess is a native Kotlin and Jetpack Compose chess game analyzer inspired by the `mesvarh/centichess` web application.
+Centichess is a native Kotlin and Jetpack Compose chess game analyzer inspired by the https://github.com/cooper-ross/centichess web application.
 
 ## Features
 
