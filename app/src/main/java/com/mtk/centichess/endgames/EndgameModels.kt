@@ -44,10 +44,12 @@ data class EndgameDrillItem(
     val solutionMovesSan: List<String>,
     val alternativeFirstMovesSan: Set<String> = emptySet(),
     val prompt: String,
-    val keyIdea: String
+    val keyIdea: String,
+    val playerColorOverride: PieceColor? = null
 ) {
     val playerColor: PieceColor
-        get() = if (fen.split(" ").getOrNull(1) == "b") PieceColor.BLACK else PieceColor.WHITE
+        get() = playerColorOverride
+            ?: if (fen.split(" ").getOrNull(1) == "b") PieceColor.BLACK else PieceColor.WHITE
 }
 
 enum class EndgameDrillStatus {

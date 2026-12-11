@@ -2,6 +2,7 @@ package com.mtk.centichess
 
 import android.app.Application
 import android.content.pm.ActivityInfo
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.ui.test.assertIsDisplayed
@@ -11,6 +12,7 @@ import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import com.mtk.centichess.chess.ChessBoard
 import com.mtk.centichess.chess.PieceColor
+import com.mtk.centichess.chess.PieceType
 import com.mtk.centichess.endgames.ENDGAME_LIBRARY
 import com.mtk.centichess.endgames.EndgameChapter
 import com.mtk.centichess.endgames.EndgameDrillStatus
@@ -18,6 +20,7 @@ import com.mtk.centichess.endgames.EndgamesTabUiState
 import com.mtk.centichess.ui.MainViewModel
 import com.mtk.centichess.ui.components.EndgamesTab
 import com.mtk.centichess.ui.theme.CentichessTheme
+import java.time.Duration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -107,6 +110,84 @@ class EndgamesLibraryAndUiTest {
         val afterMove = viewModel.uiState.value
         assertEquals(EndgameDrillStatus.SOLVED, afterMove.endgamesTab.activeDrillState?.status)
         assertTrue(eg100.id in afterMove.endgamesTab.solvedIds)
+    }
+
+    @Test
+    fun firstTenEndings_matchBookPositionsAndOpponentFirstDrillsWork() {
+        val eg1 = ENDGAME_LIBRARY.first { it.number == 1 }
+        val eg4 = ENDGAME_LIBRARY.first { it.number == 4 }
+        val eg7 = ENDGAME_LIBRARY.first { it.number == 7 }
+        val eg9 = ENDGAME_LIBRARY.first { it.number == 9 }
+        val eg10 = ENDGAME_LIBRARY.first { it.number == 10 }
+
+        assertEquals("6k1/8/8/8/8/8/P7/7K w - - 0 1", eg1.fen)
+        assertEquals("8/8/8/8/8/6kp/8/6K1 w - - 0 1", eg4.fen)
+        assertEquals(EndgameChapter.BASIC, eg7.chapter)
+        assertEquals(PieceColor.BLACK, eg7.playerColor)
+        assertEquals(PieceColor.BLACK, eg9.playerColor)
+        assertEquals(EndgameChapter.KNIGHT, eg10.chapter)
+        assertEquals("8/K7/8/8/8/1k6/1N1p4/8 w - - 0 1", eg10.fen)
+
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val viewModel = MainViewModel(app)
+
+        // Test #9: White auto-plays 1. Nf3, then user plays 1... Kxf3 to solve
+        viewModel.startEndgameDrill(eg9)
+        assertTrue(viewModel.uiState.value.flipped)
+        assertEquals(EndgameDrillStatus.OPPONENT_THINKING, viewModel.uiState.value.endgamesTab.activeDrillState?.status)
+
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(450))
+        val ready9 = viewModel.uiState.value.endgamesTab.activeDrillState!!
+        assertEquals(EndgameDrillStatus.READY, ready9.status)
+        assertEquals(1, ready9.currentPlyIndex)
+        assertEquals(listOf("Nf3"), ready9.playedMovesSan)
+
+        viewModel.onPieceDragged("g3", "f3")
+        val solved9 = viewModel.uiState.value.endgamesTab.activeDrillState!!
+        assertEquals(EndgameDrillStatus.SOLVED, solved9.status)
+        assertTrue(eg9.id in viewModel.uiState.value.endgamesTab.solvedIds)
+
+        // Test #7: White auto-plays 1. Ra8+, then user can play 1... Bg8
+        viewModel.startEndgameDrill(eg7)
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(450))
+        val ready7 = viewModel.uiState.value.endgamesTab.activeDrillState!!
+        assertEquals(EndgameDrillStatus.READY, ready7.status)
+        assertEquals(listOf("Ra8+"), ready7.playedMovesSan)
+        viewModel.onPieceDragged("b3", "g8")
+        assertEquals(EndgameDrillStatus.OPPONENT_THINKING, viewModel.uiState.value.endgamesTab.activeDrillState?.status)
+    }
+
+    @Test
+    fun endingsElevenToTwenty_matchChaptersAndHandleOpponentFirstPromotion() {
+        val eg11 = ENDGAME_LIBRARY.first { it.number == 11 }
+        val eg14 = ENDGAME_LIBRARY.first { it.number == 14 }
+        val eg16 = ENDGAME_LIBRARY.first { it.number == 16 }
+        val eg19 = ENDGAME_LIBRARY.first { it.number == 19 }
+        val eg20 = ENDGAME_LIBRARY.first { it.number == 20 }
+
+        assertEquals(EndgameChapter.KNIGHT, eg11.chapter)
+        assertEquals(PieceColor.BLACK, eg11.playerColor)
+        assertEquals(EndgameChapter.KNIGHT, eg14.chapter)
+        assertEquals(EndgameChapter.BASIC, eg16.chapter)
+        assertEquals(EndgameChapter.BASIC, eg19.chapter)
+        assertEquals(PieceColor.BLACK, eg19.playerColor)
+        assertEquals(EndgameChapter.BASIC, eg20.chapter)
+
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val viewModel = MainViewModel(app)
+
+        // #19 starts on White's trick move (Qe6), auto-plays it, then Black promotes b2->b1=Q
+        viewModel.startEndgameDrill(eg19)
+        assertTrue(viewModel.uiState.value.flipped)
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(450))
+        val ready19 = viewModel.uiState.value.endgamesTab.activeDrillState!!
+        assertEquals(EndgameDrillStatus.READY, ready19.status)
+        assertEquals(listOf("Qe6"), ready19.playedMovesSan)
+
+        viewModel.onPieceDragged("b2", "b1")
+        assertNotNull(viewModel.uiState.value.pendingPromotion)
+        viewModel.confirmPromotion(PieceType.QUEEN)
+        assertEquals(EndgameDrillStatus.OPPONENT_THINKING, viewModel.uiState.value.endgamesTab.activeDrillState?.status)
     }
 
     @Test

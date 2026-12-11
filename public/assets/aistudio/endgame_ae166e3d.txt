@@ -1,0 +1,221 @@
+[
+  {
+    "ending": 11,
+    "title": "The knight's pawn",
+    "page": "53-54",
+    "position_id": "3.3",
+    "fen": "8/8/8/4N3/1p6/7K/1k6/8 b - - 0 1",
+    "side_to_move": "Black",
+    "material": "King + Knight vs. King + Pawn",
+    "objective": "Win for Black (Promote the pawn)",
+    "key_rule": "Against a 7th-rank knight's pawn, the knight cannot succeed unless it stands directly in front of the pawn. If the knight cannot stand in front, the pawn promotes.",
+    "solution_moves": [
+      "1... b2!",
+      "2. Nd2+ Kc1!",
+      "3. Nb3+ Kd1"
+    ],
+    "explanation": "1...b2! is a superb move. The idea of 1...Kc2? is logical (to prevent the knight from coming close), but it's an instructive mistake because 2.Nd6! allows the knight to temporarily move away and hinder the pawn's advance, eventually getting in front of it to draw. By playing 1...b2!, Black secures the win. The knight has no 'good square' on the other side of the pawn. If 2.Nc3+ Kc2! 3.Nb5 Kb3 4.Nd4+ Kc3 5.Nb5+ Kb4-+.",
+    "common_beginner_mistakes": [
+      "Playing 1...Kc2? which allows 2.Nd6! and the knight reaches the front of the pawn (e.g., 2...b2 3.Nc4=) to secure a draw."
+    ]
+  },
+  {
+    "ending": 12,
+    "title": "The 6th-rank rook's pawn",
+    "page": "54-55",
+    "position_id": "3.4",
+    "fen": "8/8/1K6/4N2p/8/7k/8/8 w - - 0 1",
+    "side_to_move": "White",
+    "material": "King + Knight vs. King + Rook's Pawn",
+    "objective": "Draw for White",
+    "key_rule": "Against a 6th-rank rook's pawn, if the knight cannot stand in front of the pawn, it must enter the 'right circuit' to draw. For the h1-corner, this circuit is g4-e3-f1-h2. If the knight enters from the f3-square, it fails.",
+    "solution_moves": [
+      "1. Ng4+!",
+      "1... Kg3",
+      "2. Ne3 Kf3",
+      "3. Nf1 Kf2",
+      "4. Nh2="
+    ],
+    "explanation": "The knight enters the right circuit. The knight remains inside the circuit (h2-f1-e3-g4) and the black king cannot drive it away. Note that 1.Nc4 also draws thanks to a tactical device, but the obvious 1.Nf3+? fails. If 1.Nf3+?, the knight enters a bad circuit and is eventually expelled: 1...Kg2 2.Nh4+ (2.Ne1+ Kg3-+) 2...Kf2-+ and the pawn promotes.",
+    "common_beginner_mistakes": [
+      "Playing 1.Nf3+? which enters the wrong circuit, allowing the enemy king to trap the knight and force promotion."
+    ]
+  },
+  {
+    "ending": 13,
+    "title": "The 7th-rank rook's pawn (The barrier)",
+    "page": "55-57",
+    "position_id": "3.5",
+    "fen": "1K6/7p/8/3k3N/8/8/8/8 w - - 0 1",
+    "side_to_move": "White",
+    "material": "King + Knight vs. King + Rook's Pawn",
+    "objective": "Draw for White",
+    "key_rule": "The knight alone cannot stop a 7th-rank rook's pawn. However, its ability to set up an L-shaped barrier (e.g., d2-e2-e3-e4) can be enough to hold out while waiting for the king's aid, assuming the white king is close enough.",
+    "solution_moves": [
+      "1. Ng3! h2",
+      "2. Kb7"
+    ],
+    "explanation": "The black pawn is about to reach the 7th rank while the white king is far away, but it is a draw. The knight sets up an impenetrable barrier. If 1...Ke3 2.Nf1+ and the knight makes it to h2 to stop the pawn. The essential part of the barrier is the L-shape formed by d2-e2-e3-e4. The black king must give up the pawn to cross or go around it, allowing the white king to get closer.",
+    "common_beginner_mistakes": [
+      "Failing to recognize that the knight can hold the pawn alone temporarily while setting up a barrier for the king."
+    ]
+  },
+  {
+    "ending": 14,
+    "title": "King + Knight checkmate",
+    "page": "57-58",
+    "position_id": "3.9",
+    "fen": "8/8/8/8/8/p2N4/2K5/k7 w - - 0 1",
+    "side_to_move": "White",
+    "material": "King + Knight vs. King + Pawn",
+    "objective": "Win (Checkmate)",
+    "key_rule": "A very exceptional situation where the knight, with the king's aid, can checkmate the enemy king. This happens when the enemy king is stuck in front of a 6th- or 7th-rank rook's pawn. The sequence requires accuracy due to stalemate chances.",
+    "solution_moves": [
+      "1. Nc1! a2 (only legal move)",
+      "2. Nb3#"
+    ],
+    "explanation": "Knowledge of this ending mainly helps us not to fall into this position due to a blind desire for victory. The winning sequence can be more complicated if the knight occupies another square; however, if familiar with the ending, it is always easy to find the correct winning path.",
+    "common_beginner_mistakes": [
+      "Pushing the enemy king into a stalemate corner without delivering the precise knight checkmate."
+    ]
+  },
+  {
+    "ending": 15,
+    "title": "The knight's dumb square",
+    "page": "58-59",
+    "position_id": "3.10",
+    "fen": "4k3/1n6/8/P7/8/8/8/7K w - - 0 1",
+    "side_to_move": "White",
+    "material": "King + Pawn vs. King + Knight",
+    "objective": "Win (Promotion)",
+    "key_rule": "The second square on the long diagonal (b7, g7, b2, g2) is the 'knight's dumb square'. The knight's mobility is extremely poor there, and it becomes powerless against a threatening pawn.",
+    "solution_moves": [
+      "1. a6 Kc8",
+      "2. a7+-"
+    ],
+    "explanation": "In this extreme case, the knight occupies the worst square we could find. Not only does the knight not stop the pawn, but it also prevents the black king from doing so.",
+    "common_beginner_mistakes": [
+      "Placing the knight on the second square of the long diagonal, which restricts its own movement and blocks its own king."
+    ]
+  },
+  {
+    "ending": 16,
+    "title": "Queen vs. 7th-rank pawn",
+    "page": "59-60",
+    "position_id": "4.1",
+    "fen": "8/6K1/3Q4/8/8/4k3/5p2/8 w - - 0 1",
+    "side_to_move": "White",
+    "material": "King + Queen vs. King + Pawn",
+    "objective": "Win (Checkmate)",
+    "key_rule": "The queen wins against an ordinary pawn (on b-, d-, e- or g-files) on the 7th rank as long as she can check the enemy king. Check the enemy king to force it in front of its pawn, then use the queen to force the king to the side and bring your own king closer.",
+    "solution_moves": [
+      "1. Qf4+ Ke2",
+      "2. Qg3!",
+      "2... Kf1",
+      "3. Qf3+ Kg1",
+      "4. Kg7 Kh2",
+      "5. Qf2",
+      "5... Kh1",
+      "6. Qh4+ Kg1",
+      "7. Kg6 Kf1",
+      "8. Qf4+ Ke2",
+      "9. Qg3!"
+    ],
+    "explanation": "The winning procedure uses zugzwang. 2.Qg3! is necessary. Repeating checks does not help progress, as the black king just hangs around e2 and f2. The point of 2.Qg3! is to force the black king in front of the pawn. White repeats the maneuver to bring the king bit by bit closer. Once the king arrives, it is easy to find a mating pattern.",
+    "common_beginner_mistakes": [
+      "Giving useless checks without a plan to bring the friendly king closer.",
+      "Note the exception in Position 4.2: If the strong king is an obstacle and the queen has no checks available, the game is a draw."
+    ]
+  },
+  {
+    "ending": 17,
+    "title": "Queen vs. 7th-rank rook's pawn",
+    "page": "60-62",
+    "position_id": "4.3 / 4.4",
+    "fen": "4K2P/8/8/3k4/8/8/3q4/8 b - - 0 1",
+    "side_to_move": "Black",
+    "material": "King + Queen vs. King + Rook's Pawn",
+    "objective": "Win (Checkmate)",
+    "key_rule": "In order to win against a 7th-rank rook's pawn, the strong king must be just two steps away from any of the two key squares (e.g., f7 or g6). Otherwise, stalemate themes arise.",
+    "solution_moves": [
+      "1... Qd7+",
+      "2. Kg6 Qe6+",
+      "3. Kg7 Qe7+",
+      "4. Kg8 Qf6!",
+      "5. h8=Q+ Kg6-+"
+    ],
+    "explanation": "With a rook's pawn, forcing the king in front of his pawn is useless because he will be stalemated. An example of the stalemate theme is: 1.Kg8 d8=Q+ 2.Kg7 Qg5+ 3.Kf7 h6 4.Kg8 Qg6+ 5.h8=Q! Qd2 stalemate. However, if the strong king is close enough, he sets up a mating net. The line shows the king approaching the key squares. 4...Qf6! is an important position to know, covering the key square f7 to avoid checkmate on the next move, forcing White to promote to a knight. Black then plays ...Kg6#.",
+    "common_beginner_mistakes": [
+      "Forcing the enemy king in front of the pawn too early, leading to an immediate stalemate."
+    ]
+  },
+  {
+    "ending": 18,
+    "title": "Queen vs. 7th-rank bishop's pawn",
+    "page": "62",
+    "position_id": "4.6",
+    "fen": "8/5P2/3K4/8/8/8/1k6/1q6 w - - 0 1",
+    "side_to_move": "White",
+    "material": "King + Queen vs. King + Bishop's Pawn",
+    "objective": "Win (Promotion / Checkmate)",
+    "key_rule": "With a bishop's pawn, stalemate resources occur, but the scenario is more complex. The king must secure the promotion square before moving the pawn.",
+    "solution_moves": [
+      "1. Ke7!",
+      "1... Qe5+",
+      "2. Kd7 Qf6",
+      "3. f8=Q Qe6+",
+      "4. Kf8"
+    ],
+    "explanation": "The king secures promotion. It is worth noting that promoting straight away is not always a good idea: 1.f8=Q?? Qa3+-+ (or similar checks leading to a perpetual or loss). The queen starts approaching the pawn in the fashion we know, but the king is well-placed. This allows the black king to come a step nearer (though here, Black doesn't have a king nearby). *Note: The book's text has a typo saying '3.e8=Q' but the pawn is on the f-file.*",
+    "common_beginner_mistakes": [
+      "Promoting immediately with 1.f8=Q?? which allows the enemy queen to deliver a series of checks, potentially leading to a draw or loss."
+    ]
+  },
+  {
+    "ending": 19,
+    "title": "A too-frequent trick",
+    "page": "65-66",
+    "position_id": "4.10 & 4.12",
+    "fen": "8/8/8/8/4K3/8/1p2Q3/k7 w - - 0 1",
+    "side_to_move": "White",
+    "material": "King + Queen vs. King + Pawn (eventually Queen)",
+    "objective": "Draw (or win if the defender blunders)",
+    "key_rule": "When the strong king is just outside the winning zone, the defender must be careful not to let their king be trapped or forced to the wrong side of the pawn when queening. The attacking side will try to 'confuse' the defender with checks and set a trap.",
+    "solution_moves": [
+      "1. Qb3+ Ka1!",
+      "2. Qe3 b1=Q",
+      "3. Qe4 Kb2",
+      "4. Qe2 Ka1!"
+    ],
+    "explanation": "White's king is out of the winning zone, so theoretically, it is a draw. However, White sets up a trick. After Black promotes to a queen, White plays 4.Qe2, creating an illusion of a mating net. Black must play the principled 4...Ka1! to draw. On the other side (Position 4.12), the same trick can be tried: 1.Qb2 Kd1 2.Qb3 Kd2 3.Qa2!? sets a trap, but Black must find the awkward but only move 3...Kc3! to secure the draw.",
+    "common_beginner_mistakes": [
+      "Black playing 4...Kb1?? (or Kc3??) instead of 4...Ka1!, which walks into the mating net (e.g., 5.Kc4! c1=Q+ 6.Kb3+-).",
+      "The defender must be extremely careful when the strong side's king is close to the edge, even if the theory says it's a draw."
+    ]
+  },
+  {
+    "ending": 20,
+    "title": "Queen vs. Queen",
+    "page": "67",
+    "position_id": "4.13",
+    "fen": "8/8/8/8/2Q1K3/8/k7/q7 w - - 0 1",
+    "side_to_move": "White",
+    "material": "King + Queen vs. King + Queen",
+    "objective": "Win (Checkmate / Trap the queen)",
+    "key_rule": "Although both sides have a queen, winning chances exist if the defender's queen is trapped on the edge of the board and obstructed by their own king, or if a mating net can be constructed. The strong king must be close (e.g., on the c4 or d3 square for this corner).",
+    "solution_moves": [
+      "1. Qc5! Ka2",
+      "2. Qc4+! Ka3",
+      "3. Qa6+ Kb2",
+      "4. Qb5+ Ka3",
+      "5. Qa5+ Kb2",
+      "6. Qb4+ Ka2",
+      "7. Qc2!"
+    ],
+    "explanation": "This position usually occurs as the result of a pawn race. White wins by systematically driving the black king into a mating net while preventing the black queen from escaping the corner. 1.Qc5! is the starting point. Black's best defense is 1...Ka2. White repeats checks to force the black king into the corner (2...Ka3). 7.Qc2! reaches a known winning position where Black is either mated or forced to lose their queen.",
+    "common_beginner_mistakes": [
+      "Assuming all Queen vs. Queen endings are automatic draws. If the defending king is trapped in the corner and the queen is blocked, a loss is highly possible.",
+      "The attacking side playing 2.Qa7+? too early, which allows 2...Qb1= and White cannot get back to the right winning path."
+    ]
+  }
+]

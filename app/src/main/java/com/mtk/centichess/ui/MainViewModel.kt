@@ -329,6 +329,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun onSquareClicked(square: String) {
         val baseState = maybeAutoResetFixerWrongAttempt(square)
         if (baseState.isAnalyzingGame) return
+        if (baseState.activeTab == AppTab.ENDGAMES) {
+            val activeEndgame = baseState.endgamesTab.activeDrillState
+            if (activeEndgame != null &&
+                (activeEndgame.status == EndgameDrillStatus.OPPONENT_THINKING ||
+                    ChessBoard(activeEndgame.boardFen).turn() != activeEndgame.playerColor)
+            ) {
+                return
+            }
+        }
 
         val keepHintArrows = (baseState.activeTab == AppTab.FIXER &&
             (baseState.openingFixer.drillState?.status == DrillFeedbackStatus.HINT ||
@@ -369,6 +378,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun onPieceDragged(from: String, to: String) {
         val state = maybeAutoResetFixerWrongAttempt(from)
         if (state.isAnalyzingGame || from == to) return
+        if (state.activeTab == AppTab.ENDGAMES) {
+            val activeEndgame = state.endgamesTab.activeDrillState
+            if (activeEndgame != null &&
+                (activeEndgame.status == EndgameDrillStatus.OPPONENT_THINKING ||
+                    ChessBoard(activeEndgame.boardFen).turn() != activeEndgame.playerColor)
+            ) {
+                return
+            }
+        }
 
         val board = ChessBoard(state.boardFen)
         val piece = board.get(from) ?: return
@@ -1550,21 +1568,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startEndgameDrill(drill: EndgameDrillItem) {
+        val board = ChessBoard(drill.fen)
         val flipped = drill.playerColor == PieceColor.BLACK
-        val initial = EndgameActiveDrillState(
-            drillId = drill.id,
-            boardFen = drill.fen,
-            flipped = flipped,
-            playerColor = drill.playerColor,
-            currentPlyIndex = 0,
-            playedMovesSan = emptyList(),
-            lastMoveSquares = null,
-            classificationBadge = null,
-            arrows = emptyList(),
-            status = EndgameDrillStatus.READY,
-            feedbackTitle = "${if (drill.playerColor == PieceColor.WHITE) "White" else "Black"} to ${drill.goal.label}",
-            feedbackMessage = drill.prompt
-        )
+        val opponentMovesFirst = board.turn() != drill.playerColor && drill.solutionMovesSan.isNotEmpty()
+        val initial = if (opponentMovesFirst) {
+            EndgameActiveDrillState(
+                drillId = drill.id,
+                boardFen = drill.fen,
+                flipped = flipped,
+                playerColor = drill.playerColor,
+                currentPlyIndex = 0,
+                playedMovesSan = emptyList(),
+                lastMoveSquares = null,
+                classificationBadge = null,
+                arrows = emptyList(),
+                status = EndgameDrillStatus.OPPONENT_THINKING,
+                feedbackTitle = "Setting Up Position...",
+                feedbackMessage = "Opponent is playing ${drill.solutionMovesSan.first()}..."
+            )
+        } else {
+            EndgameActiveDrillState(
+                drillId = drill.id,
+                boardFen = drill.fen,
+                flipped = flipped,
+                playerColor = drill.playerColor,
+                currentPlyIndex = 0,
+                playedMovesSan = emptyList(),
+                lastMoveSquares = null,
+                classificationBadge = null,
+                arrows = emptyList(),
+                status = EndgameDrillStatus.READY,
+                feedbackTitle = "${if (drill.playerColor == PieceColor.WHITE) "White" else "Black"} to ${drill.goal.label}",
+                feedbackMessage = drill.prompt
+            )
+        }
         _uiState.update {
             it.copy(
                 activeTab = AppTab.ENDGAMES,
@@ -1575,6 +1612,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         applyEndgameToBoard(initial)
+
+        if (opponentMovesFirst) {
+            viewModelScope.launch {
+                delay(350)
+                val cur = _uiState.value.endgamesTab.activeDrillState ?: return@launch
+                if (cur.drillId != drill.id || cur.status != EndgameDrillStatus.OPPONENT_THINKING || cur.currentPlyIndex != 0) {
+                    return@launch
+                }
+                val oppSan = drill.solutionMovesSan.firstOrNull() ?: return@launch
+                val oppBoard = ChessBoard(cur.boardFen)
+                val oppMove = oppBoard.moveSan(oppSan) ?: return@launch
+                soundPlayer.playMoveSound(oppMove, _uiState.value.settings.audioEnabled)
+                val afterOppState = cur.copy(
+                    boardFen = oppBoard.fen(),
+                    currentPlyIndex = 1,
+                    playedMovesSan = listOf(oppMove.san),
+                    lastMoveSquares = oppMove.from to oppMove.to,
+                    status = EndgameDrillStatus.READY,
+                    feedbackTitle = "${if (drill.playerColor == PieceColor.WHITE) "White" else "Black"} to ${drill.goal.label}",
+                    feedbackMessage = "Opponent played ${oppMove.san}. ${drill.prompt}"
+                )
+                _uiState.update { it.copy(endgamesTab = it.endgamesTab.copy(activeDrillState = afterOppState)) }
+                applyEndgameToBoard(afterOppState)
+            }
+        }
     }
 
     fun closeEndgameDrill() {
@@ -1599,6 +1661,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun showEndgameHint() {
         val current = _uiState.value.endgamesTab.activeDrillState ?: return
+        if (current.status == EndgameDrillStatus.OPPONENT_THINKING) return
         val drill = _uiState.value.endgamesTab.drills.firstOrNull { it.id == current.drillId } ?: return
         val expectedSan = drill.solutionMovesSan.getOrNull(current.currentPlyIndex) ?: return
         val board = ChessBoard(current.boardFen)
@@ -1618,6 +1681,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun revealEndgameSolution() {
         val current = _uiState.value.endgamesTab.activeDrillState ?: return
+        if (current.status == EndgameDrillStatus.OPPONENT_THINKING) return
         val drill = _uiState.value.endgamesTab.drills.firstOrNull { it.id == current.drillId } ?: return
         val board = ChessBoard(current.boardFen)
         val nextSan = drill.solutionMovesSan.getOrNull(current.currentPlyIndex)
@@ -1651,6 +1715,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startEndgameSparring() {
         val current = _uiState.value.endgamesTab.activeDrillState ?: return
+        if (current.status == EndgameDrillStatus.OPPONENT_THINKING) return
         val updated = current.copy(
             isSparring = true,
             status = EndgameDrillStatus.SPARRING,
